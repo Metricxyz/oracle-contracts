@@ -298,6 +298,25 @@ the pool (its `msg.sender`) to `oracle.price(feedId, pool)`, which binds the rea
 Factory approval is checked when the pool registers, not on each read: removing a factory from the
 oracle's approved list does not undo registrations made through it.
 
+**Pool asymmetry bound.** The pool checks every quote against its `bidAskRefAsymmetryX8`, which
+requires `1/M <= (ref/bid - 1)/(ask/ref - 1) <= M`. An APP's reference is always the anchor mid,
+and a source can only widen one edge, so a one-sided source quote skews that ratio. `createPool`
+accepts at most the factory's creation cap (currently 512, `M = 3`). To go above it, or to turn the
+check off with `type(uint16).max`, create the pool through `ImmutableAppPoolHelper` instead of the
+pool factory:
+
+```solidity
+helper.createPool(params, bidAskRefAsymmetryX8);              // params.bidAskRefAsymmetryX8 must still be within the cap
+helper.setPoolBidAskRefAsymmetryX8(pool, bidAskRefAsymmetryX8); // later; the pool's admin only
+```
+
+The helper holds the factory authority role for `setPoolBidAskRefAsymmetryX8` and uses it only for
+pools whose fixed price provider (`priceProviderTimelock = type(uint256).max`) this factory created.
+Each helper is bound to one `AnchoredProviderFactory`. For the current factory it is
+`0xe546fFb5D6F50A5a2Cc4AF8820110405384eaB37` on every chain; the Metric docs list it under Contract
+addresses → Pool helper. Because `minMargin > 0`, an APP's reference never sits on its bid or ask, so
+turning the check off never removes a side's base fee.
+
 ---
 
 ## Errors quick-reference
