@@ -289,6 +289,11 @@ the pool (its `msg.sender`) to `oracle.price(feedId, pool)`, which binds the rea
 Factory approval is checked when the pool registers, not on each read: removing a factory from the
 oracle's approved list does not undo registrations made through it.
 
+Swaps on Ethereum are matched to their oracle reads through the `PriceRead(pool, feedId)` event
+that `price()` emits. A pool whose price never reaches the oracle through `price(feedId, pool)`
+cannot be guaranteed a correct match. See
+[Swap matching requires `PriceRead`](oracle-reference.md#swap-matching-requires-priceread).
+
 ---
 
 ## Errors quick-reference
