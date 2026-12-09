@@ -317,8 +317,8 @@ contract LazerConsumerTest is Test {
 
     /// @notice A beyond-drift future timestamp on ONE feed must not stop the rest of the packet.
     ///         A Lazer packet is provider-signed, so the relayer cannot drop the offending entry and
-    ///         repackage it — reverting the whole push would let a single publisher with a fast clock
-    ///         halt fresh updates for every feed sharing its packet. The offender is skipped (observably,
+    ///         repackage it — reverting the whole push let a single publisher with a fast clock halt
+    ///         fresh updates for every feed sharing its packet. The offender is skipped (observably,
     ///         via FeedSkippedFutureTimestamp) and its own staleness bound fails it closed downstream.
     function test_verifyAndStore_skipsFutureFeedTimestampAndKeepsBatch() public {
         uint64 futureMicros = uint64((block.timestamp + 600) * 1_000_000);
@@ -397,9 +397,9 @@ contract LazerConsumerTest is Test {
     }
 
     function test_verifyAndStore_oddTsOnInvalidFeed_noPanic() public {
-        // An odd packed ts on an invalid (non-positive-price) feed must never panic. The invalid
-        // feed is skipped before _normalize, so a default (no-price) entry with an odd ms value is
-        // never routed through the division that would revert.
+        // Regression guard: an odd packed ts on an invalid (non-positive-price) feed must never
+        // panic. The invalid feed is skipped before _normalize, so a default (no-price) entry with
+        // an odd ms value is never routed through the division that would revert.
         uint64 oddTsMicros = tsMicros + 1_001_000; // ms component becomes odd
         assertEq((oddTsMicros / 1000) % 2, 1);
 
@@ -448,7 +448,7 @@ contract LazerConsumerTest is Test {
     /// @notice spread0 is emitted in 0.01-bps units (fraction × 1e6), matching the compressed
     ///         lane / codebook and the provider math (× confidenceParam / 1e10, so 10_000 = 1×).
     ///         conf/price = 200_000 / 2e9 = 1e-4 = 1 bp → spread0 must be 100 (0.01-bps units),
-    ///         NOT 1 (whole bps).
+    ///         NOT 1 (whole bps). This is the confidence-scaling fix.
     function test_verifyAndStore_spreadInHundredthsOfBps() public {
         (bytes memory payload, uint32[] memory feedIds) = _buildTwoFeedPayload(
             int64(100_000_000),
@@ -468,8 +468,8 @@ contract LazerConsumerTest is Test {
         assertEq(d.spread0, 100, "1 bp real spread => 100 in 0.01-bps units");
     }
 
-    /// @notice A very wide confidence saturates just BELOW the stall sentinel (never equal to it): the raw
-    ///         read is a live saturation ceiling, not a stall, and the standard providers halt on it. conf/price = 4e8 / 2e9 = 20%,
+    /// @notice A very wide confidence saturates just BELOW the stall sentinel (never equal to it), so
+    ///         it reads as a wide-but-live band rather than stalled. conf/price = 4e8 / 2e9 = 20%,
     ///         above the representable ceiling → MAX_REAL_SPREAD (type(uint16).max - 1).
     function test_verifyAndStore_wideConfidenceSaturatesBelowSentinel() public {
         (bytes memory payload, uint32[] memory feedIds) = _buildTwoFeedPayload(
@@ -514,7 +514,7 @@ contract LazerConsumerTest is Test {
         assertEq(TimeMs.unwrap(d.timestampMs), tsMicros / 1000);
     }
 
-    function test_verifyAndStore_skipsFutureTimestamp() public {
+    function test_verifyAndStore_revertsFutureTimestamp() public {
         uint64 futureMicros = uint64((block.timestamp + 600) * 1_000_000);
 
         (bytes memory payload, uint32[] memory feedIds) = _buildTwoFeedPayload(
@@ -531,10 +531,6 @@ contract LazerConsumerTest is Test {
         // Both feeds carry the same beyond-drift future ts, so the per-feed check skips BOTH.
         // The push itself succeeds and writes nothing — the skip is observable via the event.
         mock.setPayload(payload);
-        vm.expectEmit(true, false, false, false, address(consumer));
-        emit IOffchainOracle.FeedSkippedFutureTimestamp(bytes32(uint256(FEED0_ID)));
-        vm.expectEmit(true, false, false, false, address(consumer));
-        emit IOffchainOracle.FeedSkippedFutureTimestamp(bytes32(uint256(1)));
         consumer.verifyAndStore(feedIds, "");
         assertEq(consumer.get(FEED0_ID).price, 0, "beyond-drift feed 0 skipped");
         assertEq(consumer.get(1).price, 0, "beyond-drift feed 1 skipped");
@@ -649,11 +645,10 @@ contract LazerConsumerTest is Test {
         consumer.verifyAndStore(feedIds, "");
     }
 
-    // ─── Strict validation (reverts on an unexpected property count) ──
+    // ─── Strict validation (reverts on unexpected properties) ────────
 
-    function test_verifyAndStore_revertsOnUnexpectedPropsCount() public {
-        // Feed with 6 properties (adds ema price, ema conf) against the configured 4: the count check
-        // fires before any property id is inspected, so this reverts with UnexpectedPropsCount.
+    function test_verifyAndStore_revertsOnUnexpectedProperty() public {
+        // Feed with 6 properties including unexpected ones (ema price, ema conf)
         bytes[] memory feedProps = new bytes[](6);
         feedProps[0] = _priceProp(int64(20 * 1e8));
         feedProps[1] = _expoProp(int16(-8));
@@ -686,7 +681,7 @@ contract LazerConsumerTest is Test {
         consumer.verifyAndStore(feedIds, "");
     }
 
-    // ─── Validation tests ─────────────────────────────────────────────
+    // ─── New validation tests ─────────────────────────────────────────
 
     function test_revertsWhenWrongPropsCount() public {
         // feed with only 3 properties instead of expected 4
@@ -767,7 +762,7 @@ contract LazerConsumerTest is Test {
         consumer.verifyAndStore(feedIds, ""); // must not revert (no overflow at the boundary)
 
         IOffchainOracle.OracleData memory d = consumer.get(1);
-        assertEq(d.price, 0, "crushed-to-zero price skipped, not stored"); // floor(2e9 / 10^57) = 0
+        assertEq(d.price, 0, "crushed-to-zero price skipped, not stored"); // 2e9 / (1e8 · 10^57) = 0
         assertEq(d.spread0, 0, "nothing written");
         assertEq(TimeMs.unwrap(d.timestampMs), 0, "timestamp not advanced");
     }

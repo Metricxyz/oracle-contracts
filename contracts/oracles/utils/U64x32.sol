@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-/// @title U32 (27/5) pseudo-float decoder
-/// @notice Format: [eeeee][mantissa(27b)], decoded as v = m << e. The library has no encoder; values
-///         arrive already packed.
-/// @dev The maximum decoded value is (2^MANT_BITS - 1) << EXP_MAX = (2^27 - 1) << 31 = 288230374004228096,
-///      which fits in uint64 and is more than enough range for an 8-decimal price; precision is the
-///      27-bit mantissa.
+/// @title U64 <-> U32 (27/5) pseudo-float codec
+/// @notice Format: [eeeee][mantissa(27b)], decode as v' = m << e
+/// @dev maximum input value is (2^MANT_BITS - 1) << EXP_MAX = (2^27 - 1) << 31 = 288230374004228096
+///      is less than uint64, but it have more precision and more than enoght to store 8 decimal price
 library U64x32 {
     uint256 constant MANT_BITS = 27;
     uint256 constant EXP_BITS = 5;

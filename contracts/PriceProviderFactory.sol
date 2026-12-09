@@ -41,18 +41,6 @@ contract PriceProviderFactory is AccessControl, Multicall, IPriceProviderFactory
 
     // ── Deploy (permissionless) ───────────────────────────────────────
 
-    /// @notice Deploys a PriceProvider and records the caller as its providerOwner. Permissionless:
-    ///         anyone may create one with any parameters the PriceProvider constructor accepts. The
-    ///         oracle is NOT checked against any allow-list — it can be any address. isProvider()
-    ///         then proves only that this factory created and tracks the provider, not which oracle
-    ///         it reads or whether that oracle is trustworthy.
-    /// @param _oracle the oracle the provider reads; any address.
-    /// @param _feedId the oracle feed id the provider reads; not validated at creation.
-    /// @param _marginStep fixed shaping bias; the constructor requires |_marginStep| < BPS_BASE (1e18).
-    /// @param _maxTimeDelta staleness bound in seconds; the constructor requires 0 < _maxTimeDelta <= 7 days.
-    /// @param _baseToken the provider's token0; nonzero and distinct from _quoteToken.
-    /// @param _quoteToken the provider's token1; nonzero.
-    /// @return provider the deployed provider's address.
     function createPriceProvider(
         address _oracle,
         bytes32 _feedId,
@@ -115,8 +103,9 @@ contract PriceProviderFactory is AccessControl, Multicall, IPriceProviderFactory
 
         // Adopt the provider under an explicit owner. A provider deployed outside this factory
         // has no `providerOwner` entry, and every knob on it sits behind `onlyProviderOwner` /
-        // `_requireUpdater`, so a tracked provider needs an owner to be tunable at all. The admin
-        // performing the adoption becomes the owner and can hand it on via `transferProviderOwnership`.
+        // `_requireUpdater` — so leaving the slot at zero produced a tracked provider that
+        // `isProvider()` vouches for but NOBODY can ever tune or retire. The admin performing the
+        // adoption becomes the owner and can hand it on via `transferProviderOwnership`.
         address owner = providerOwner[provider];
         if (owner == address(0)) {
             owner = msg.sender;
@@ -168,8 +157,7 @@ contract PriceProviderFactory is AccessControl, Multicall, IPriceProviderFactory
         return _providersByCreator[creator].length();
     }
 
-    /// @notice Paginated provider list filtered by current owner (the creator until ownership is
-    ///         transferred; the argument keeps its ABI name).
+    /// @notice Paginated provider list filtered by creator.
     function getProviders(address creator, uint256 offset, uint256 limit)
         external
         view

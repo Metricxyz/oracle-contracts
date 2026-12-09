@@ -3,13 +3,13 @@ pragma solidity ^0.8.28;
 
 /// @notice Minimal Chainlink Data Streams VerifierProxy surface used by ChainlinkOracle.
 /// @dev    ABI-identical mirror of the official interface in chainlink-evm
-///         (src/v0.8/llo-feeds/v0.5.0 and v0.5.1). Declared locally because the
+///         (src/v0.8/llo-feeds/v0.5.0 and v0.5.1). Declared locally (not imported) because the
 ///         official files pin `pragma solidity 0.8.19`, which is incompatible with this project
 ///         (^0.8.28 / solc 0.8.33 / prague). Same function selectors, so it is a drop-in against
 ///         the real on-chain VerifierProxy of either version.
 ///
 ///         `verify` is present in both v0.5.0 and v0.5.1 (payable, state-changing, pays the fee
-///         via the FeeManager). `verifyView` exists in v0.5.1 only: a fee-free `view`
+///         via the FeeManager). `verifyView` was added in v0.5.1: a gasless, fee-free `view`
 ///         verification — calling it on a v0.5.0 proxy reverts (the function does not exist).
 ///         ChainlinkOracle picks the path per registered verifier (see `supportsView`).
 interface IVerifierProxy {

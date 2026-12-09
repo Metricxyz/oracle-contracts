@@ -24,18 +24,18 @@ oracle and a provider.
 
 Ask the user (or infer from their request):
 
-- **AnchoredPriceProvider (APP)** — deployed on all ten production chains. Quotes are
+- **AnchoredPriceProvider (APP)** — deployed on all eleven production chains. Quotes are
   clamped to a band derived from a reference oracle's own uncertainty; parameters must sit inside
   an admin-curated envelope. Reference: `docs/anchored-price-provider.md`. Note the reference
   oracle varies per chain: on avalanche the `PythOracle` is allow-listed but cannot ingest (Pyth
   Lazer has no code there), and on megaeth the `ChainlinkOracle` is not on the allow-list (its
-  verifier has no code there); `docs/DEPLOYMENTS.md` has the per-chain notes. Check
+  verifier has no code there); xlayer carries only the `ChainlinkOracle`; `docs/DEPLOYMENTS.md` has the per-chain notes. Check
   `isOracle()` on the target chain, and that the feed actually has data, before relying on a lane.
-- **Plain PriceProvider** — deployed on all ten chains; no envelope; a single-oracle passthrough with three
+- **Plain PriceProvider** — deployed on all eleven chains; no envelope; a single-oracle passthrough with three
   knobs. Reference: `docs/price-provider-quickstart.md`.
 
 If the base token is a tokenized stock with an on-chain multiplier (Coinbase B20 Assets on base,
-Robinhood Stock Tokens on robinhood), the reference oracle is the `MultiplierOracle`, and its feeds
+Robinhood Stock Tokens on robinhood, Binance bStocks on bsc), the reference oracle is the `MultiplierOracle`, and its feeds
 must be created before the provider: run Steps 0–1 of `docs/multiplier-oracle-quickstart.md` first,
 then continue here with the multiplier feed ids. Never anchor such a token to the raw share feed.
 

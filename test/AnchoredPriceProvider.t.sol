@@ -57,7 +57,7 @@ contract AnchoredPriceProviderTest is Test {
     address private constant BASE_TOKEN = address(0xBEEF);
     address private constant QUOTE_TOKEN = address(0xCAFE);
 
-    // Majors-class parameters (floor 0.5 bps/side, uMax 150 spread units = 1.5 bps).
+    // Majors-class parameters (floor 0.5 bps/side, uMax 150 bps).
     uint256 private constant FLOOR = 5e13;
     uint256 private constant MAX_REF_STALENESS = 60;
     uint16 private constant U_MAX = 150;
@@ -249,7 +249,7 @@ contract AnchoredPriceProviderTest is Test {
 
     function testConstructorStalenessZeroAllowed() public {
         AnchoredPriceProvider p = _deployProvider(FLOOR, 0, BASE_TOKEN, QUOTE_TOKEN);
-        assertEq(p.MAX_REF_STALENESS(), 0, "staleness 0 allowed = refTime must equal block.timestamp");
+        assertEq(p.MAX_REF_STALENESS(), 0, "staleness 0 allowed = reference must be in the current block");
     }
 
     function testConstructorStalenessTooLargeReverts() public {
@@ -260,17 +260,18 @@ contract AnchoredPriceProviderTest is Test {
     /// @notice minMargin must be strictly positive. The refBid >= refAsk halt is not a sufficient
     ///         safety net on its own —
     ///         that halt only fires on an EXACTLY collapsed band, so minMargin 0 with a spread of 1
-    ///         unit yields a ~0.0001%-per-side band that passes every guard while the provider still
-    ///         advertises the "never tighter than the band" floor.
+    ///         unit yields a ~0.0001%-wide band that passes every guard while the provider still
+    ///         advertises the audited "never tighter than the band" floor.
     function testConstructorMinMarginZeroRejected() public {
         vm.expectRevert(AnchoredPriceProvider.MinMarginZero.selector);
         _deployProvider(0, MAX_REF_STALENESS, BASE_TOKEN, QUOTE_TOKEN);
     }
 
-    /// @notice With minMargin 0 the band would rely entirely on the oracle spread, and a spread of ONE
-    ///         unit (not zero — zero is the only case the halt catches) would still produce a live,
-    ///         near-zero-width quote. The constructor rejects minMargin 0, so assert the smallest
-    ///         permitted minMargin still yields a band strictly wider than the degenerate one.
+    /// @notice The case the removed guard was supposed to be covered by: with minMargin 0 the band
+    ///         relied entirely on the oracle spread, and a spread of ONE unit (not zero — zero is the
+    ///         only case the halt catches) still produced a live, near-zero-width quote. Now
+    ///         unreachable at construction, so assert the smallest permitted minMargin still yields a
+    ///         band strictly wider than the degenerate one.
     function testMinimalMinMarginStillGivesPositiveBand() public {
         AnchoredPriceProvider p = _deployProvider(1, MAX_REF_STALENESS, BASE_TOKEN, QUOTE_TOKEN);
         oracle.setData(FEED_ID, 100_000_000, 1, 0, block.timestamp); // mid = 1.0 (round), spread = 1 unit
@@ -323,9 +324,9 @@ contract AnchoredPriceProviderTest is Test {
 
     /// @notice The upstream interval's upper edge is (mid+1)·(1+u), NOT max(mid·(1+u+floor), mid+1).
     ///         $0.000001009 at 1% confidence stores mid = 100 (floored from 100.9) with u = 1%; the
-    ///         honest ask is 100.9·1.01 = 101.909e-8. The max form gives 100·1.01005 = 101.005e-8 — below
-    ///         it, so LPs would sell the base under the oracle's own upper bound. Compounding gives
-    ///         101·1.01005 = 102.01505e-8 >= 101.909e-8.
+    ///         honest ask is 100.9·1.01 = 101.909e-8. The max form gave 100·1.01005 = 101.005e-8 — below
+    ///         it, so LPs sold the base under the oracle's own upper bound. Compounding gives
+    ///         101·1.01005 = 102.015e-8 >= 101.909e-8.
     function testAskCoversUpstreamUpperEdgeOnCheapFeedWithUncertainty() public {
         uint64 mid = 100; // floor(100.9)
         uint16 u = ORACLE_BPS; // 10_000 × 0.01 bps = 1%
@@ -340,13 +341,13 @@ contract AnchoredPriceProviderTest is Test {
         assertEq(ask, refAsk, "ask = (mid+1)*(1 + u + floor)");
         assertEq(refPrice, uint128(Math.mulDiv(mid, Q64, 1e8)), "reference stays the stored mid");
 
-        // The max(mid·(1+u+floor), mid+1) form does NOT cover it.
+        // The pre-fix max(mid·(1+u+floor), mid+1) form would NOT have covered it.
         uint256 half = uint256(u) * ONE_SPREAD_UNIT_E18 + FLOOR;
-        uint256 maxFormAsk = Math.max(
+        uint256 oldAsk = Math.max(
             Math.mulDiv(mid, Q64 * (BPS_BASE_U + half), STEP_DENOM, Math.Rounding.Ceil),
             Math.mulDiv(uint256(mid) + 1, Q64 * BPS_BASE_U, STEP_DENOM, Math.Rounding.Ceil)
         );
-        assertLt(maxFormAsk * 1e11, uint256(101_909) * Q64, "the max form undercovers this feed");
+        assertLt(oldAsk * 1e11, uint256(101_909) * Q64, "the max form undercovers this feed");
     }
 
     /// @notice The security invariant behind the cover: the quote must bracket the HIDDEN unfloored true
@@ -385,7 +386,7 @@ contract AnchoredPriceProviderTest is Test {
 
     function testSetSourceZeroRestoresReferenceMode() public {
         oracle.setData(FEED_ID, 185_000_000, 2, 0, block.timestamp);
-        src.set(1, 2); // valid but extreme source (1 < 2, in Q64 ≈ 0): passes validation and clamps wide
+        src.set(1, 2); // degenerate source: would halt if consulted... (1 < 2, in Q64 ≈ 0) — clamps wide
         provider.setSource(address(src));
 
         provider.setSource(address(0));
@@ -399,7 +400,7 @@ contract AnchoredPriceProviderTest is Test {
 
     function testReferenceModeQuotesBand() public {
         uint64 mid = 185_000_000; // 1.85, 8-dec
-        uint16 u = 2; // 0.02 bps reference uncertainty (2 spread units)
+        uint16 u = 2; // 2 bps reference uncertainty
         oracle.setData(FEED_ID, mid, u, 0, block.timestamp);
 
         (uint128 bid, uint128 ask,) = _read();
@@ -443,8 +444,8 @@ contract AnchoredPriceProviderTest is Test {
         _expectStalled();
     }
 
-    /// @dev Boundary: refTime exactly MAX_REF_STALENESS old is NOT stale (halt when
-    ///      block.timestamp - refTime > maxRefStaleness), so the pool still quotes.
+    /// @dev Boundary: refTime exactly MAX_REF_STALENESS old is NOT stale (spec: halt when
+    ///      timestamp > maxRefStaleness), so the pool still quotes.
     function testQuotesAtExactStalenessBoundary() public {
         oracle.setData(FEED_ID, 100_000_000, 2, 0, block.timestamp - MAX_REF_STALENESS);
         (uint128 bid, uint128 ask,) = _read();
@@ -555,6 +556,21 @@ contract AnchoredPriceProviderTest is Test {
         assertLt(bid, ask);
     }
 
+    function testStateWritingSourceIsRead() public {
+        uint64 mid = 185_000_000;
+        uint16 u = 2;
+        oracle.setData(FEED_ID, mid, u, 0, block.timestamp);
+        (uint128 refBid, uint128 refAsk) = _refBand(mid, u, FLOOR);
+
+        StatefulAnchorSource stateful = new StatefulAnchorSource(refBid - 1000, refAsk + 1000);
+        provider.setSource(address(stateful));
+
+        (uint128 bid, uint128 ask,) = _read();
+        assertEq(bid, refBid - 1000, "state-writing source bid is used");
+        assertEq(ask, refAsk + 1000, "state-writing source ask is used");
+        assertEq(stateful.reads(), 1, "source write persisted");
+    }
+
     // ── Source mode: fail closed ──────────────────────────────────────────
 
     function testSourceRevertHalts() public {
@@ -595,9 +611,9 @@ contract AnchoredPriceProviderTest is Test {
         _expectStalled();
     }
 
-    /// @dev Returndata bomb: must fail closed AND keep the caller-side cost bounded (the assembly read
-    ///      copies only 96 bytes, so a clean fail-closed read and a bombing read cost the same order
-    ///      of gas).
+    /// @dev Returndata bomb: must fail closed AND keep the caller-side cost bounded (the hardened
+    ///      assembly read copies only 64 bytes, so a clean fail-closed read and a bombing read cost
+    ///      the same order of gas — far below ~2× SOURCE_GAS_LIMIT a high-level call would incur).
     function testSourceReturndataBombFailsClosedAndBounded() public {
         oracle.setData(FEED_ID, 185_000_000, 2, 0, block.timestamp);
 
@@ -617,7 +633,7 @@ contract AnchoredPriceProviderTest is Test {
         uint256 bombCost = g1 - gasleft();
 
         // Both fail closed (revert caught). The bomb must not blow past SOURCE_GAS_LIMIT-class cost:
-        // assert it stays well under the ~1M gas that copying all ~480 KB would cost.
+        // assert it stays well under the ~1M a full returndatacopy would have charged.
         assertLt(bombCost, 600_000, "returndata bomb cost must stay bounded (no full copy)");
         assertLt(bombCost - cleanCost, provider.SOURCE_GAS_LIMIT(), "incremental bomb cost under the forwarded cap");
     }
@@ -642,9 +658,9 @@ contract AnchoredPriceProviderTest is Test {
         _expectStalled();
     }
 
-    function testSourceTwoWordQuoteHalts() public {
+    function testSourceLegacyTwoWordQuoteHalts() public {
         oracle.setData(FEED_ID, 185_000_000, 2, 0, block.timestamp);
-        src.setMode(MockAnchorSource.Mode.TwoWordPair);
+        src.setMode(MockAnchorSource.Mode.LegacyPair);
         provider.setSource(address(src));
         _expectStalled();
     }
@@ -665,8 +681,8 @@ contract AnchoredPriceProviderTest is Test {
 
     // ── referencePrice ────────────────────────────────────────────────────
 
-    /// @notice The reported reference is the anchor's own mid on the Q64 scale, independent of the band
-    ///         edges, the knobs and the source.
+    /// @notice The reported reference is the anchor's own mid on the Q64 scale — not the geometric
+    ///         mean of the band edges, and not anything a knob or a source supplied.
     function testReferenceIsAnchorMid() public {
         uint64 mid = 185_000_000;
         oracle.setData(FEED_ID, mid, 2, 0, block.timestamp);
@@ -678,8 +694,9 @@ contract AnchoredPriceProviderTest is Test {
         assertLe(refPrice, ask, "reference <= ask");
     }
 
-    /// @notice The fee base cannot be moved by a source. The case under test is a source that keeps
-    ///         the ask honest and collapses the bid towards zero. The quote widens (that is the documented, one-directional clamp), but the
+    /// @notice The point of the whole change: the fee base cannot be moved by a source. This is the
+    ///         escalated audit path — a source that keeps the ask honest and collapses the bid towards
+    ///         zero. The quote widens (that is the documented, one-directional clamp), but the
     ///         reference the consumer charges its fee against does not budge, so the wide quote costs
     ///         the widener its own execution price instead of paying it a fee.
     function testReferenceUnmovedByCollapsedSourceBid() public {
@@ -876,9 +893,9 @@ contract AnchoredPriceProviderTest is Test {
 
     // ── Shaping + clamp (mutable, reference mode) ─────────────────────────
 
-    /// @dev At 1× confidence the shaped quote cannot escape the band: its delta is mid·u while the band
-    ///      half-width is u + FLOOR, so a confidence-only quote at this setting is clipped to the band
-    ///      edges. Higher multipliers can widen past the band; see the CONFIDENCE_MAX case below.
+    /// @dev Confidence alone can never escape the band: max delta = mid·u (confidence ceiling)
+    ///      while the band half-width is u + FLOOR — so a confidence-only shaped quote is always
+    ///      clipped to the band edges (the shaped quote can only ever be tighter than the band).
     /// @dev A sub-1× confidence (< 10_000) tightens the shaped quote inside the band; the clamp then
     ///      floors it to the band edges — a confidence-narrowed quote is never tighter than the band.
     function testConfidenceBelowBandClippedToBandEdges() public {
@@ -896,6 +913,7 @@ contract AnchoredPriceProviderTest is Test {
 
     /// @dev At CONFIDENCE_MAX (100×) the confidence-shaped quote widens the oracle spread beyond the
     ///      reference band, so the clamp keeps the (wider) shaped quote — the band is a floor, not a cap.
+    ///      (Before the 0.01-bps confidence-scaling fix the band was 100× too wide and masked this.)
     function testConfidenceMaxWidensBeyondBand() public {
         AnchoredPriceProvider p = _deployMutableProvider();
         p.setConfidenceParam(p.CONFIDENCE_MAX()); // 100× — widens well past the band
@@ -944,8 +962,8 @@ contract AnchoredPriceProviderTest is Test {
         );
     }
 
-    /// @dev A marginStep wider than the band half-width escapes the band: the clamp keeps any edge wider
-    ///      than the band, whether a marginStep or a high confidence multiplier made it so.
+    /// @dev A marginStep wider than the band half-width escapes the band: unlike confidence (which only
+    ///      tightens and is clipped), marginStep widens the shaped quote, so the clamp keeps it.
     function testMarginStepWidensCustomizableQuoteBeyondBand() public {
         int256 ms = int256(BPS_BASE_U / 10); // 10% — far exceeds the u + FLOOR band half-width
         AnchoredPriceProvider p = new AnchoredPriceProvider(
@@ -1008,8 +1026,8 @@ contract AnchoredPriceProviderTest is Test {
     }
 
     /// @dev A NEGATIVE marginStep tightens (and at this magnitude inverts) the pre-clamp shaped quote;
-    ///      the load-bearing band clamp must neutralize it back to the band edges. marginStep is not
-    ///      envelope-bound, so this clamp is what keeps a negative marginStep from breaching the band.
+    ///      the load-bearing band clamp must neutralize it back to the band edges. This is the case the
+    ///      omit-the-envelope-bound decision depends on — a permanent regression guard on the clamp.
     function testMarginStepNegativeIsClampedToBand() public {
         int256 ms = -int256(BPS_BASE_U / 5); // -20%: large enough to invert the pre-clamp quote
         AnchoredPriceProvider p = new AnchoredPriceProvider(
@@ -1032,8 +1050,8 @@ contract AnchoredPriceProviderTest is Test {
 
         _inSwapPP = address(p);
         (uint128 bid, uint128 ask,) = p.getQuote();
-        assertEq(bid, refBid, "negative marginStep clamped down to band bid");
-        assertEq(ask, refAsk, "negative marginStep clamped up to band ask");
+        assertEq(bid, refBid, "negative marginStep clamped up to band bid");
+        assertEq(ask, refAsk, "negative marginStep clamped down to band ask");
         assertLt(bid, ask, "clamp restores ordering despite an inverted pre-clamp quote");
     }
 
@@ -1109,17 +1127,17 @@ contract AnchoredPriceProviderTest is Test {
         assertGe(ask, refAsk, "composed ask no tighter than band");
     }
 
-    /// @notice The confidence delta must be folded into the single band-edge division, NOT computed as
-    ///         a floored 8-decimal integer first. On a low-priced feed
-    ///         `mid · spreadBps · confidence / CONFIDENCE_BASE` truncates to ZERO, so a floored delta
-    ///         would drop the whole configured confidence spread — and because a positive marginStep
-    ///         carries the quote past the band, the clamp would not restore it. The pool's base fee is
-    ///         derived from this spread, so the shortfall would be a straight under-collection.
+    /// @notice Fixed by `e55b466`. The confidence delta must be folded into the single band-edge
+    ///         division, NOT computed as a floored 8-decimal integer first. On a low-priced feed
+    ///         `mid · spreadBps · confidence / CONFIDENCE_BASE` truncates to ZERO, so the whole
+    ///         configured confidence spread silently vanished — and because a positive marginStep
+    ///         carries the quote past the band, the clamp did not restore it. The pool's base fee is
+    ///         derived from this spread, so the shortfall was a straight under-collection.
     ///
-    ///         Asserted as a strict inequality against the floored (integer-delta) formula, not as an
-    ///         equality, so the test fails whenever the quote matches the floored form. The sibling
-    ///         test above (testMarginStepComposedWithConfidence) does not tell the two apart, because
-    ///         its inputs divide exactly and the two formulas agree there.
+    ///         Deliberately asserted as a strict inequality against the floored (integer-delta)
+    ///         formula rather than as an equality: this is what actually fails on a regression. The
+    ///         sibling test above (testMarginStepComposedWithConfidence) cannot catch the regression,
+    ///         because its inputs divide exactly and the two formulas agree there.
     function testConfidenceSurvivesSubQuantumOnLowPricedFeed() public {
         int256 ms = int256(BPS_BASE_U / 10); // +10% — escapes the band, so the shaped quote survives the clamp
         AnchoredPriceProvider p = new AnchoredPriceProvider(
@@ -1401,7 +1419,7 @@ contract AnchoredPriceProviderSyntheticTest is Test {
         assertEq(ask, refAsk, "synthetic ask = band edge");
     }
 
-    /// @dev A LOW cross ratio (cheap base priced in an expensive quote) must NOT be floored
+    /// @dev Regression: a LOW cross ratio (cheap base priced in an expensive quote) must NOT be floored
     ///      to an 8-decimal integer. base $0.000059 (5_900 at 8-dec), quote $3000 → true cross ≈ 1.9667e-8.
     ///      A floored mid — `mulDiv(5_900, 1e8, 3_000e8) = 1` (floored from 1.9667) — would price the
     ///      whole band ~49% below fair value; an arbitrageur would sweep the base side for half price.
@@ -1414,7 +1432,7 @@ contract AnchoredPriceProviderSyntheticTest is Test {
 
         (uint128 bid, uint128 ask,) = _read();
 
-        // Exact match to the untruncated band edge (mirrors the contract math).
+        // Exact match to the untruncated band edge (mirrors the fixed contract).
         (uint128 refBid, uint128 refAsk) = _refBand(uint256(5_900), uint256(3_000) * 1e8, 3, 5, FLOOR);
         assertEq(bid, refBid, "low-cross bid = exact band edge");
         assertEq(ask, refAsk, "low-cross ask = exact band edge");
@@ -1469,8 +1487,9 @@ contract AnchoredPriceProviderSyntheticTest is Test {
         _expectStalled();
     }
 
-    /// @dev Tokens are explicit and mandatory in the synthetic (ref-feed) configuration too: a zero
-    ///      base token reverts at construction.
+    /// @dev Tokens are explicit and mandatory; the constructor does not read the oracle, so a
+    ///      nonexistent ref feed does NOT revert at construction. It fails closed
+    ///      later at read time (see testHaltsWhenRefFeedStale et al.).
     function testConstructorZeroTokenReverts() public {
         vm.expectRevert();
         new AnchoredPriceProvider(
@@ -1563,7 +1582,7 @@ contract AnchoredPriceProviderKnobsTest is Test {
         oracle.register{value: 1}(FEED1, address(this), address(poolFactory));
         oracle.register{value: 1}(FEED2, address(this), address(poolFactory));
 
-        // Fresh, valid data on both legs (each 0.03 bps uncertainty: 3 spread units).
+        // Fresh, valid data on both legs (each 3 bps uncertainty).
         oracle.setData(FEED1, uint64(65_000 * 1e8), 3, 0, block.timestamp);
         oracle.setData(FEED2, uint64(3_000 * 1e8), 3, 0, block.timestamp);
     }
@@ -1818,5 +1837,22 @@ contract AnchoredPriceProviderKnobsTest is Test {
                 quoteSpreadMult: MULT
             })
         );
+    }
+}
+
+/// @notice Source whose `getQuote()` writes state, as a PriceProvider over a non-view oracle path does.
+contract StatefulAnchorSource {
+    uint128 internal immutable bid;
+    uint128 internal immutable ask;
+    uint256 public reads;
+
+    constructor(uint128 _bid, uint128 _ask) {
+        bid = _bid;
+        ask = _ask;
+    }
+
+    function getQuote() external returns (uint128, uint128, uint128) {
+        reads++;
+        return (bid, ask, bid / 2 + ask / 2);
     }
 }

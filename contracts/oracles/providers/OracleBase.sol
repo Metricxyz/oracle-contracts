@@ -25,7 +25,7 @@ contract OracleBase is AccessControl, Multicall, IOffchainOracle {
 
     // internal: getOracleData is disabled (ReadDisabled); raw price is only readable via the
     // blacklist-gated, attributed price(feedId, pool) / integratorPrice paths
-    // (this base does not expose Extsload, so there is no raw storage-slot bypass
+    // (this base deliberately does not expose Extsload, so there is no raw storage-slot bypass
     // of the blacklist).
     mapping(bytes32 => OracleData) internal oracleData;
     mapping(bytes32 => PriceGuard) public priceGuard;
@@ -40,18 +40,15 @@ contract OracleBase is AccessControl, Multicall, IOffchainOracle {
     mapping(bytes32 => mapping(address => bool)) public registeredPool;
 
     uint16 public constant BPS_BASE = 10_000;
-    /// @notice The reserved stall/off-hours sentinel, stored in spread0 (ChainlinkOracle writes it for
-    ///         a v4 report whose market is not open); price providers halt on it. It is not the only
-    ///         spread they halt on: APP also rejects the saturated 65_534, and the plain PriceProvider
-    ///         halts above 5%. Distinct from BPS_BASE so a genuine 1% (or wider) bid/ask spread is
-    ///         quoted as a wide band instead of being misread as stalled. Real spreads are capped
-    ///         strictly below this (see ChainlinkOracle.MAX_REAL_SPREAD). spread1 on this lane always
-    ///         holds 0xFFFF, which carries no data.
+    /// @notice The reserved stall/off-hours sentinel for spread0: the ONLY value a price provider
+    ///         treats as "halt, feed inactive". Distinct from BPS_BASE so a genuine 1% (or wider)
+    ///         bid/ask spread is quoted as a wide band instead of being misread as stalled.
+    ///         Real spreads are capped strictly below this (see ChainlinkOracle.MAX_REAL_SPREAD).
     uint16 public constant STALL_SPREAD = type(uint16).max;
 
     error NotImplemented();
     /// @notice Public price getters are disabled: on-chain consumption must go through the
-    ///         access-gated attributed path `price(feedId, pool)` (pools) or `integratorPrice`
+    ///         access-gated attributed path `price(feedId, factory)` (pools) or `integratorPrice`
     ///         (whitelisted integrators). Off-chain consumers read raw storage / events.
     error ReadDisabled();
 
@@ -146,19 +143,17 @@ contract OracleBase is AccessControl, Multicall, IOffchainOracle {
      *
      */
 
-    /// @dev DISABLED. Reading is only allowed via the attributed paths price(feedId, pool) and
-    ///      integratorPrice(feedId).
+    /// @dev DISABLED. Reading is only allowed via the attributed path price(feedId, factory).
     function getOracleDataBulk(bytes32[] calldata) external view override returns (OracleData[] memory) {
         revert ReadDisabled();
     }
 
-    /// @dev DISABLED. Reading is only allowed via the attributed paths price(feedId, pool) and
-    ///      integratorPrice(feedId).
+    /// @dev DISABLED. Reading is only allowed via the attributed path price(feedId, factory).
     function getOracleData(bytes32) public view virtual override returns (OracleData memory) {
         revert ReadDisabled();
     }
 
-    /// @dev Raw oracle data for the gated on-chain read paths only (price(feedId, pool),
+    /// @dev Raw oracle data for the gated on-chain read paths only (price(feedId, factory),
     ///      integratorPrice). The public getters are disabled, so this is the single internal source.
     function _oracleDataRaw(bytes32 feedId) internal view virtual returns (OracleData memory) {
         return oracleData[feedId];
@@ -171,17 +166,14 @@ contract OracleBase is AccessControl, Multicall, IOffchainOracle {
      */
 
     /// @notice On-chain read for pools (access-gated). The caller (`msg.sender`) is the pool's price
-    ///         provider; the pool address is forwarded by that provider. The caller must not be
-    ///         blacklisted, and the pool must report `inSwap() == msg.sender`, be registered for
-    ///         `feedId` and not be blacklisted. The pool checks are skipped when
-    ///         `tx.origin == address(0)` (as in an off-chain call made with a zero sender); `pool` is
-    ///         then only logged.
-    /// @dev    The provider forwards its own caller (the pool) as `pool`. `pool.inSwap() == msg.sender`
-    ///         binds the read to a pool that is mid-swap with this provider, so a provider cannot
-    ///         attribute its read to another pool.
+    ///         provider; the pool address is forwarded by that provider. The pool must report
+    ///         `inSwap() == msg.sender`, be registered for `feedId` and not blacklisted.
+    /// @dev    The pool forwards its real caller from the provider, so it cannot frame another pool;
+    ///         `pool.inSwap() == msg.sender` binds the read to a pool that authorized this provider.
     ///         The approved-factory check lives at registration (`register` validates via isPool), not here.
     function price(bytes32 feedId, address pool)
         external
+        virtual
         feedExists(feedId)
         notBlacklisted
         returns (uint256 mid, uint256 spread, uint16 spread1, uint256 refTime)
@@ -198,6 +190,7 @@ contract OracleBase is AccessControl, Multicall, IOffchainOracle {
     /// @notice Read for whitelisted external integrators.
     function integratorPrice(bytes32 feedId)
         external
+        virtual
         feedExists(feedId)
         notBlacklisted
         returns (uint256 mid, uint256 spread, uint16 spread1, uint256 refTime)
@@ -218,10 +211,10 @@ contract OracleBase is AccessControl, Multicall, IOffchainOracle {
     }
 
     /// @notice Permissionless paid registration: whitelist `pool` for `feedId` (required to use the
-    ///         on-chain price(feedId, pool) path). `factory` must be approved and recognize `pool`
+    ///         on-chain price(feedId, factory) path). `factory` must be approved and recognize `pool`
     ///         via isPool. Paying also clears any blacklist on the pool.
     /// @dev    Overpayment is NOT refunded: any msg.value above registrationFee is kept and is
-    ///         withdrawable by ADMIN via withdrawEth.
+    ///         withdrawable by ADMIN via withdrawEth. This is intentional.
     function register(bytes32 feedId, address pool, address factory) external payable {
         require(msg.value >= registrationFee, InsufficientFee(msg.value, registrationFee));
         require(pool != address(0));
@@ -312,7 +305,7 @@ contract OracleBase is AccessControl, Multicall, IOffchainOracle {
     }
 
     /// @notice ADMIN sweeps the FULL contract balance (registration fees plus any other ETH held,
-    ///         including any operational reserve) to the caller.
+    ///         including any operational reserve) to the caller. Sweeping everything is intentional.
     function withdrawEth() external onlyRole(ADMIN_ROLE) {
         uint256 amount = address(this).balance;
         (bool ok,) = payable(msg.sender).call{value: amount}("");

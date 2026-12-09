@@ -12,7 +12,7 @@ contract MockAnchorSource {
         DirtyWords, // 96 bytes, all words == 2^256-1 (caught by bid >= ask)
         OverflowAsk, // 96 bytes, valid bid but ask > type(uint128).max (exercises the range guard)
         Bomb, // huge returndata (returndata-bomb griefing)
-        TwoWordPair, // 64 bytes: (bid, ask) with no reference word, a wrong size
+        LegacyPair, // 64 bytes: a pre-referencePrice source, now a wrong size
         RefBelowBid, // 96 bytes, reference under the bid (invariant violation)
         RefAboveAsk // 96 bytes, reference over the ask (invariant violation)
     }
@@ -20,7 +20,7 @@ contract MockAnchorSource {
     Mode public mode;
     uint128 public bid = 1e4;
     uint128 public ask = 1e8;
-    /// @dev Zero = report the arithmetic mid of bid/ask, which is in band whenever bid <= ask.
+    /// @dev Zero = report the arithmetic mid of bid/ask, which is always in band.
     uint128 public referencePrice;
 
     address public token0 = address(0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48);
@@ -62,7 +62,8 @@ contract MockAnchorSource {
         }
         if (m == Mode.BurnGas) {
             // Expand memory unboundedly — quadratic gas cost guarantees a true out-of-gas inside
-            // the provider's SOURCE_GAS_LIMIT cap, distinct from the plain revert of Mode.Revert.
+            // the provider's SOURCE_GAS_LIMIT cap (unlike a checked-math overflow, which would just
+            // panic-revert and be indistinguishable from Mode.Revert).
             assembly {
                 let p := 0
                 for {} 1 {} {
@@ -91,15 +92,16 @@ contract MockAnchorSource {
             }
         }
         if (m == Mode.Bomb) {
-            // ~480 KB of returndata. The provider's assembly read copies only 96 bytes of it, so
-            // the caller-side cost stays bounded regardless of the returndata size.
+            // ~480 KB of returndata. A high-level call would returndatacopy all of it into the
+            // caller's memory before any length check; the hardened assembly read copies only 96
+            // bytes, so the caller-side cost stays bounded regardless.
             assembly {
                 return(0, 0x76000)
             }
         }
-        if (m == Mode.TwoWordPair) {
-            // Two words, (bid, ask), with no reference word. The provider's exact-96 check must
-            // halt on it rather than read a third word that isn't there.
+        if (m == Mode.LegacyPair) {
+            // Exactly what every source written before referencePrice returns: two words. The
+            // provider's exact-96 check must halt on it rather than read a third word that isn't there.
             uint256 b = bid;
             uint256 a = ask;
             assembly ("memory-safe") {

@@ -11,7 +11,7 @@ import {IOffchainOracle} from "../contracts/interfaces/IOffchainOracle.sol";
 
 // ── Mock oracle ────────────────────────────────────────────────────────────
 
-// Registrationless + token-free: an open, ungated stub of the price() surface plus
+// Registrationless + token-free: the oracle exposes only the gated price() path plus
 // priceGuard; providers hold their own token pair, so the oracle carries no token metadata.
 contract MockOracle is IOffchainOracle {
     mapping(bytes32 => uint256) private refTimes;
@@ -395,13 +395,14 @@ contract PriceProviderFactoryTest is Test {
     }
 
     /// @notice Adopting a provider that this factory did NOT create must still give it an owner.
-    ///         Anyone can deploy a provider pointing `_factory` here, which is all `addProvider`
-    ///         checks. Every knob on it sits behind `onlyProviderOwner` / `_requireUpdater` and
-    ///         `setConfidenceParam` is factory-gated, so an ownerless entry in `_providers` would be a
-    ///         provider this factory vouches for via `isProvider()` that nobody can ever tune, retire,
-    ///         or hand over. The adopting admin becomes the owner.
-    ///         The test above does not reach this branch: it re-adds a provider this factory created,
-    ///         so the owner slot is already populated.
+    ///         `addProvider` only re-indexed an EXISTING `providerOwner` entry, so a foreign provider
+    ///         — anyone can deploy one pointing `_factory` here, which is all `addProvider` checks —
+    ///         landed in `_providers` with owner `address(0)`. Every knob on it sits behind
+    ///         `onlyProviderOwner` / `_requireUpdater` and `setConfidenceParam` is factory-gated, so
+    ///         the result was a provider this factory vouches for via `isProvider()` that nobody can
+    ///         ever tune, retire, or hand over. The adopting admin now becomes the owner.
+    ///         The test above cannot catch this: it re-adds a provider this factory created, so the
+    ///         owner slot is already populated and the ownerless branch never runs.
     function testAddProviderAdoptsForeignProviderWithOwner() public {
         // A provider deployed outside the factory, pointing its `factory` immutable at us.
         PriceProvider foreign =
@@ -415,7 +416,7 @@ contract PriceProviderFactoryTest is Test {
         assertEq(factory.providerOwner(address(foreign)), owner, "adopting admin becomes the owner");
         assertEq(factory.providerCountByCreator(owner), 1, "and it is indexed under that owner");
 
-        // The owner can actually exercise ownership.
+        // The owner can actually exercise ownership — the point of the fix.
         address newOwner = makeAddr("newOwner");
         factory.transferProviderOwnership(address(foreign), newOwner);
         assertEq(factory.providerOwner(address(foreign)), newOwner, "ownership is transferable");

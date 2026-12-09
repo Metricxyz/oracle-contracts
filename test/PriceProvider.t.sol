@@ -38,8 +38,7 @@ contract PriceProviderTest is Test {
 
     // ── helpers ──────────────────────────────────────────────────────────────
 
-    /// @dev Bid from mid + adjustedSpread with the E8 delta floored first. Production folds the delta into a
-    ///      single Q64 division instead, so this matches it only on inputs where that floor is exact.
+    /// @dev Compute bid from mid + adjustedSpread (same bid math as PriceProvider._getQuote)
     function _bidFrom(uint64 mid, uint256 adjustedSpread) internal pure returns (uint256) {
         uint256 delta = uint256(mid) * adjustedSpread / CONFIDENCE_BASE;
         return delta >= mid ? 0 : uint256(mid) - delta;
@@ -88,7 +87,7 @@ contract PriceProviderTest is Test {
 
     // ── Bid / Ask adjustments ─────────────────────────────────────────────
 
-    function testQuoteBidAppliesStepToOffchainBid() public {
+    function testGetBidPriceAdjustsOffchainQuote() public {
         vm.warp(100);
         uint64 mid = 155_000_000;
         uint16 oracleSpread = 300;
@@ -105,7 +104,7 @@ contract PriceProviderTest is Test {
         assertEq(bidPrice, expected, "bid price should apply step to computed bid");
     }
 
-    function testQuoteAskAppliesStepAndCoverToOffchainAsk() public {
+    function testGetAskPriceAdjustsOffchainQuote() public {
         vm.warp(100);
         uint64 mid = 155_000_000;
         uint16 oracleSpread = 300;
@@ -124,7 +123,7 @@ contract PriceProviderTest is Test {
 
     // ── Stalled feed ──────────────────────────────────────────────────────
 
-    function testQuoteRevertsWhenFeedInvalid() public {
+    function testGetBidAndAskPriceRevertsWhenFeedInvalid() public {
         offchain.setFeed(FEED_ID, 0, 500, 1);
 
         vm.expectRevert(PriceProvider.FeedStalled.selector);
@@ -145,7 +144,7 @@ contract PriceProviderTest is Test {
 
     // ── Combined bid & ask ────────────────────────────────────────────────
 
-    function testQuoteReturnsBothAdjustedSides() public {
+    function testGetBidAndAskPriceReturnsBothAdjustedQuotes() public {
         vm.warp(100);
         uint64 mid = 185_000_000;
         uint16 oracleSpread = 250;
@@ -163,7 +162,7 @@ contract PriceProviderTest is Test {
         assertEq(ask, expectedAsk, "ask should match adjusted offchain quote");
     }
 
-    function testQuoteRevertsWhenStale() public {
+    function testGetBidAndAskPriceRevertsWhenStale() public {
         vm.warp(100);
         offchain.setFeed(FEED_ID, 120_000_000, 400, 1111);
 
@@ -285,16 +284,16 @@ contract PriceProviderTest is Test {
         assertApproxEqAbs(ask - plain, quantum, 1, "cover adds one scaled E8 quantum");
     }
 
-    /// @notice On a low-priced feed the confidence-derived fee must NOT be floored away. An integer
+    /// @notice On a low-priced feed the confidence-derived fee must NOT be floored away. The old
     ///         `delta = mid * confidence / CONFIDENCE_BASE` collapses to 0 when mid is small (here
-    ///         mid = 299, PEPE-scale, 5 bps confidence: 299*5e6/1e10 = 0.1495 -> floor 0), dropping the
-    ///         whole spread and pinning bid == mid. The full-precision quote keeps the fee.
+    ///         mid = 299, PEPE-scale, 5 bps confidence: 299*5e6/1e10 = 0.149 -> floor 0), silently
+    ///         dropping the whole spread and pinning bid == mid. The full-precision quote keeps the fee.
     function testConfidenceFeeSurvivesLowPriceMid() public {
         vm.warp(100);
         uint64 mid = 299; // ~$2.99e-6
         uint16 spread = 500; // 5 bps (0.01-bps units)
         offchain.setFeed(FEED_ID, mid, spread, 100);
-        provider.setConfidenceParam(10_000); // 1x -> n = 500 * 10_000 = 5e6; mid*n < 1e10, so an integer delta -> 0
+        provider.setConfidenceParam(10_000); // 1x -> n = 500 * 10_000 = 5e6; mid*n < 1e10, so old delta -> 0
 
         (uint128 bid, uint128 ask,) = provider.getQuote();
 
@@ -312,7 +311,7 @@ contract PriceProviderTest is Test {
         assertLt(bid, midOnlyBid, "confidence fee survives: bid strictly below the mid-only bid");
 
         // Ask carries the quantum cover AND the confidence fee: (mid+1)*(1+rel)*step — the sub-quantum
-        // confidence compounds with the honest upper bound.
+        // confidence compounds with the honest upper bound instead of being dominated by it.
         assertEq(ask, _coverAsk(mid, n, STEP_ASK_FACTOR), "ask = (mid+1)*(1+rel) honest upper, fee kept");
         uint256 bareUpper = Math.mulDiv(uint256(mid + 1), Q64 * STEP_ASK_FACTOR, STEP_DENOM, Math.Rounding.Ceil);
         assertGt(ask, bareUpper, "confidence fee survives on the ask too: strictly above bare (mid+1)*step");
@@ -320,8 +319,8 @@ contract PriceProviderTest is Test {
 
     /// @notice The configured interval's upper edge is (mid+1)·(1+rel), NOT max(mid·(1+rel), mid+1)·step.
     ///         $0.000001009 at 1% spread stores mid = 100 (floored from 100.9); at 1× confidence and a
-    ///         1 bps marginStep the honest ask is 100.9·1.01 = 101.909e-8. The max form gives
-    ///         max(100·1.01, 101)·1.0001 = 101.0101e-8 — below it, so LPs would sell token0 under the
+    ///         1 bps marginStep the honest ask is 100.9·1.01 = 101.909e-8. The old max form gave
+    ///         max(100·1.01, 101)·1.0001 = 101.0101e-8 — below it, so LPs sold token0 under the
     ///         oracle's own upper bound. Compounding gives 101·1.01·1.0001 = 102.020201e-8.
     function testAskCoversUpstreamUpperEdgeOnCheapFeedWithUncertainty() public {
         vm.warp(100);
@@ -340,7 +339,7 @@ contract PriceProviderTest is Test {
         assertEq(ask, Math.mulDiv(102_020_201, Q64, 1e14, Math.Rounding.Ceil), "ask = 102.020201e-8");
         assertEq(refPrice, Math.mulDiv(mid, Q64, 1e8), "reference stays the stored mid");
 
-        // The max(shaped ask, (mid+1)*step) form does NOT cover it: 101.0101e-8.
+        // The pre-fix max(shaped ask, (mid+1)*step) form would NOT have covered it: 101.0101e-8.
         uint256 shaped = Math.mulDiv(
             uint256(mid) * (CONFIDENCE_BASE + n),
             Q64 * STEP_ASK_FACTOR,
@@ -348,9 +347,9 @@ contract PriceProviderTest is Test {
             Math.Rounding.Ceil
         );
         uint256 bare = Math.mulDiv(uint256(mid) + 1, Q64 * STEP_ASK_FACTOR, STEP_DENOM, Math.Rounding.Ceil);
-        uint256 maxFormAsk = Math.max(shaped, bare);
-        assertEq(maxFormAsk, Math.mulDiv(1_010_101, Q64, 1e12, Math.Rounding.Ceil), "max-form ask is 101.0101e-8");
-        assertLt(maxFormAsk * 1e11, uint256(101_909) * Q64, "the max form undercovers this feed");
+        uint256 oldAsk = Math.max(shaped, bare);
+        assertEq(oldAsk, Math.mulDiv(1_010_101, Q64, 1e12, Math.Rounding.Ceil), "pre-fix ask was 101.0101e-8");
+        assertLt(oldAsk * 1e11, uint256(101_909) * Q64, "the max form undercovers this feed");
     }
 
     /// @notice Containment fuzz: the quote must bracket the exact rational configured interval around a
@@ -479,11 +478,11 @@ contract PriceProviderTest is Test {
     ///         cover lifts the ask to the honest upper bound `mid + 1`; an unfloored
     ///         `stepAskFactor = BPS_BASE_U + marginStep` — which is BELOW 1e18 when
     ///         marginStep < 0 — would drag the "honest" bound under `mid + 1`: `ASK >= T` would fail
-    ///         exactly where the cover exists to hold, and the pool would sell token0 out of LP
-    ///         inventory below the true price. The factor is therefore floored at 1e18.
+    ///         exactly where the cover exists to hold, and the pool would buy token0 out of LP
+    ///         inventory above the true price. The factor is therefore floored at 1e18.
     ///
-    ///         Chosen so the quantum matters: mid = 33 (3.3e-7 at 8 decimals) at 1× confidence on a 3 bps spread, so
-    ///         nothing but the cover stands between the ask and the truncated mid. `testNegMarginStepWithConfidenceWorks`
+    ///         Chosen so the quantum matters: mid = 33 (3.3e-7 at 8 decimals) with confidence 0, so
+    ///         nothing but the cover stands between the ask and the truncated mid. `testNegMarginStep…`
     ///         above cannot catch this — it asserts only `bid < ask`, at mid = 1e8 where one quantum
     ///         is negligible.
     function testNegMarginStepStillCoversTheQuantum() public {
@@ -501,7 +500,7 @@ contract PriceProviderTest is Test {
         (uint128 bid, uint128 ask,) = negProvider.getQuote();
 
         // T is anywhere in [mid, mid+1) on the 8-dec grid; the honest bounds are mid/1e8 and
-        // (mid+1)/1e8 in Q64 — UNSCALED by any marginStep factor.
+        // (mid+1)/1e8 in Q64 — deliberately UNSCALED by any marginStep factor.
         uint256 honestUpper = Math.mulDiv(uint256(mid) + 1, Q64 * BPS_BASE_U, STEP_DENOM, Math.Rounding.Ceil);
         uint256 honestLower = Math.mulDiv(uint256(mid), Q64 * BPS_BASE_U, STEP_DENOM, Math.Rounding.Floor);
 
@@ -543,8 +542,8 @@ contract PriceProviderTest is Test {
         assertEq(refWide, refTight, "reference unchanged");
     }
 
-    /// @notice A nonzero marginStep shifts the shaped edges — this negative one tightens them — but never
-    ///         moves the reference off the oracle mid, so the reference stays inside the quote.
+    /// @notice A nonzero marginStep is a symmetric widening of both edges, so it does not skew the
+    ///         reference off the oracle mid either — the fee each side pays simply grows by the bias.
     function testReferenceWithNegativeMarginStepStaysInQuote() public {
         vm.warp(100);
         PriceProvider negProvider =
@@ -641,7 +640,8 @@ contract PriceProviderTest is Test {
 
     function testWideSpreadBelowCeilingQuotes() public {
         vm.warp(100); // clear the confidence-param cooldown
-        // A 3% spread (30_000) — below the 5% circuit breaker — WIDENS the band instead of halting.
+        // A 3% spread (30_000) — above the old 1% halt but below the circuit breaker — now WIDENS
+        // the band instead of halting.
         offchain.setFeed(FEED_ID, 100_000_000, 30_000, 100);
         provider.setConfidenceParam(ORACLE_BPS); // 1×
 

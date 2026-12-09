@@ -7,6 +7,7 @@ on-chain **multiplier** — ERC-8056 "Scaled UI Amount" tokens:
 | --- | --- | --- | --- |
 | Coinbase B20 Assets (AAPLc, NVDAc, …) | Base | `multiplier()` on the token (a B20 precompile) | `paused` in Coinbase's OracleRegistry `0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD` |
 | Robinhood Stock Tokens | Robinhood Chain | `uiMultiplier()` on the token | `oraclePaused()` on the token |
+| Binance bStocks | BNB Smart Chain | `uiMultiplier()` on the token | none; the token halt on its `pauseManager()` (see [Params adapters](#params-adapters)) |
 
 The multiplier is the number of underlying shares one whole token (`10**decimals` raw units) redeems
 for (WAD, `1e18` = one share). It moves on corporate actions — a reinvested dividend nudges it up, an N:1 split multiplies it by
@@ -14,8 +15,8 @@ N — while raw ERC-20 balances never change. Upstream feeds (Pyth, Chainlink) p
 token, so a pool reading them directly drifts below fair value with every dividend and is off by N× on
 every split. This oracle turns a share feed into a token feed.
 
-It is deployed on base and robinhood; the addresses are in
-[the deployment record](DEPLOYMENTS.md#multiplier-lane-base-and-robinhood).
+It is deployed on base, robinhood and bsc; the addresses are in
+[the deployment record](DEPLOYMENTS.md#multiplier-lane-base-robinhood-and-bsc).
 
 ## Two kinds of feed
 
@@ -74,46 +75,28 @@ A stock feed gets its multiplier and pause flag from a **params adapter** implem
 
 - **`B20AssetParams(registry)`** — Coinbase B20 Assets. Accepts only B20 Asset addresses (top 11 bytes
   `0xb2` + ten zero bytes; the Stablecoin variant has no multiplier) and returns the issuer
-  OracleRegistry's answer: the multiplier read live from the token, plus the issuer's pause flag. On top
-  of that answer the adapter applies the token's own ERC-8056 schedule (see below). The prefix check is a
-  token-*type* check, not an issuer check: anyone can create a B20 Asset, and the registry answers for
-  every one of them. The oracle is issuer-agnostic, like the pools it serves. Which token a
+  OracleRegistry's answer: the multiplier read live from the token, plus the issuer's pause flag. The
+  prefix check is a token-*type* check, not an issuer check: anyone can create a B20 Asset, and the
+  registry answers for every one of them. The oracle is issuer-agnostic, like the pools it serves. Which token a
   feed binds is the feed creator's choice, and which feed a provider reads is the provider creator's.
 - **`RobinhoodStockTokenParams`** — Robinhood Stock Tokens: `uiMultiplier()` and `oraclePaused()` read
-  from the token itself, plus the token's ERC-8056 schedule (see below).
+  from the token itself.
+- **`BStockParams`** — Binance bStocks on BNB Smart Chain, BEP-20 tokens implementing BEP-677 (BNB
+  Chain's adoption of ERC-8056): `uiMultiplier()` read from the token. A bStock has no oracle pause
+  flag. The adapter reads the pause manager the token names (`pauseManager()`), which halts the
+  transfers of one token (`isTokenPaused(token)`) or of every bStock (`allTokensPaused()`), and reports
+  either as `paused`. A token without `pauseManager()`, or with a pause manager that does not answer,
+  stalls.
 
-**Scheduled changes (both adapters).** Both token families can announce a multiplier change ahead of
-time through `newUIMultiplier()` and `effectiveAt()` (on B20 Assets, via `updateUIMultiplier`). The
-current multiplier (`uiMultiplier()`, and `multiplier()` for B20, which the registry reads) then
-switches by itself at `effectiveAt`, without a transaction and without the pause flag.
+Every adapter passes the issuer's values through as they are: the multiplier the token (or registry)
+reports at the time of the read, and the issuer's own pause flag. No adapter reads a schedule or
+pauses on its own. When an issuer schedules a multiplier change (ERC-8056 `newUIMultiplier()` /
+`effectiveAt()`), the token's multiplier switches by itself at the effective time, without a
+transaction, and the adapter prices the switch from the moment the token reports it. Covering the
+interval in which the multiplier and the share price describe different shares is the issuer's pause
+flag's job (see [Corporate actions and the pause flag](#corporate-actions-and-the-pause-flag)).
 
-Both adapters (`version()` `1.2.0`) apply one rule (`ScheduledMultiplier`) to a pending change,
-whatever its lead time:
-- **A small change** (at most `SMALL_CHANGE_BPS`, 10% of the current multiplier: a reinvested
-  dividend): the announced multiplier, at once. There is no step at `effectiveAt` to time; the price
-  moves when the announcement lands.
-- **A larger change** (a split): `paused = true` from the announcement until `effectiveAt`. This holds
-  even when the market splits the share first. After `effectiveAt` the issuer's flag is the guard, as
-  for any corporate action.
-
-The schedule getters are read with a bounded static call. A token without them, or one that answers
-anything but a single 32-byte word, is read without a schedule: the issuer's answer is returned as
-is. A huge announced value counts as a large change; it does not overflow.
-
-`B20AssetParams` applies the rule to the registry's answer exactly as `RobinhoodStockTokenParams`
-applies it to the token's. The registry's multiplier is the token's own `multiplier()`. Its only admin
-setter is the pause flag, so the schedule read from the token describes that same value.
-
-Risks the rule leaves:
-- **A dividend announced before its ex-date.** The share price still carries the dividend, so pricing
-  the announced multiplier at once overprices the token by up to the change, at most 10%, until the
-  ex-date.
-- **A split whose `effectiveAt` precedes the market's split.** After `effectiveAt` the new multiplier
-  meets the old share price. Only the issuer's flag, or `setFeedDisabled`, covers that interval.
-- **A large change that is not scheduled.** An instant `updateMultiplier` on B20, or any change the
-  issuer applies without a schedule, is covered by the issuer's flag alone.
-
-Both adapters are stateless and ownerless; one deployment per chain (per registry, for B20) serves every
+Adapters hold no state and have no admin. One deployment per chain (per registry, for B20) serves every
 token of that family. Another family plugs in with its own adapter — `MultiplierOracle` does not change.
 An adapter must answer with exactly the ABI encoding of `(uint256, bool)`: 64 bytes, with the bool
 word 0 or 1. The oracle calls it with at most `ADAPTER_GAS_LIMIT` (200 000) gas and copies at most 64
@@ -123,8 +106,8 @@ bytes of its output, so **every adapter failure stalls the read**:
 - a bool word other than 0 or 1;
 - an adapter, or a token behind it, that burns its gas.
 
-Nothing an adapter returns can run the read out of gas. The shipped adapters need a fraction of the
-limit; an adapter that needs more than 200 000 gas stalls every read.
+Nothing an adapter returns can run the read out of gas. An adapter that needs more than 200 000 gas
+stalls every read.
 
 ### Adapter allow-list
 
@@ -167,7 +150,8 @@ The share price and the multiplier never change at the same instant: the issuer 
 it chooses, the share price adjusts when the market prints. In between, `price × multiplier` can be off by
 the full split ratio. The issuer's pause flag covers that window, and the issuer's procedure is:
 
-1. set the pause flag;
+1. set the pause flag (on bStocks, the halt on the token's pause manager, which the adapter reads as
+   `paused`);
 2. update the multiplier;
 3. wait until the market prices the share consistently with it;
 4. if the share feed has a `priceGuard` on the underlying oracle, its owner retunes the guard for the
@@ -201,13 +185,8 @@ full ratio on a fresh feed, at any hour, and staleness never trips. That holds i
 - **The multiplier lags it:** the share reprices (to 1/N on an N:1 split) while the multiplier is still
   the old one. The token is quoted at 1/N of its value, and the pool's token side can be drained.
 
-When the issuer schedules the change, both adapters narrow this using the published schedule (see
-[Params adapters](#params-adapters)):
-- a pending dividend is priced at once;
-- a pending split stalls from its announcement until it takes effect.
-
-What remains is the time between the split's `effectiveAt` and the market's repricing, and a change the
-issuer applies without scheduling it.
+This holds for a scheduled change too: the multiplier switches by itself at its effective time, and
+the adapters price the switch at once (see [Params adapters](#params-adapters)).
 
 A provider's staleness bound guards against the relayer stopping, not against corporate actions. The
 deployed `DEFAULT_CLASS` envelope allows up to 60 s, but that is a setting, not a code limit. The
@@ -273,17 +252,17 @@ why it reads as a whitelisted integrator and re-applies the pool gate itself.
 
 ## Wiring on a chain
 
-On each chain ([DEPLOYMENTS.md](DEPLOYMENTS.md#multiplier-lane-base-and-robinhood)) the oracle's
-underlying is that chain's `PythOracle`, and the adapter of the chain's token family is on the oracle's
-allow-list: `B20AssetParams` over Coinbase's OracleRegistry
-`0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD` on Base, `RobinhoodStockTokenParams` on Robinhood Chain.
+On each chain ([DEPLOYMENTS.md](DEPLOYMENTS.md#multiplier-lane-base-robinhood-and-bsc)) the oracle's underlying is that chain's `PythOracle`,
+and the adapter of the chain's token family is on the oracle's allow-list: `B20AssetParams` over
+Coinbase's OracleRegistry `0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD` on Base,
+`RobinhoodStockTokenParams` on Robinhood Chain, `BStockParams` on BNB Smart Chain.
 The oracle is a whitelisted integrator on the `PythOracle` and is on the `AnchoredProviderFactory`
 allow-list; new feed ids fall into the factory's `DEFAULT_CLASS` envelope unless assigned a class.
 No feeds come with the oracle: `createFeed` is permissionless, and the feeds belong with the provider
 that reads them (see below).
 
 `MultiplierOracle` exposes `kind = "multiplier"` and `version = "1.1.0"`, like the other oracles. The
-adapters expose `version = "1.2.0"`.
+adapters expose `version = "2.0.0"`.
 
 ## Creating feeds and providers
 
@@ -312,11 +291,8 @@ check (one cold storage read, about 2.1k):
 | --- | --- |
 | `PythOracle.price` directly (reference) | ~18.7k |
 | Passthrough leg through this oracle | ~44k |
-| Stock leg, Coinbase (via `B20AssetParams` → registry → precompile) | ~59k |
-| Stock leg, Robinhood | ~67k |
-
-The schedule reads are included in both stock legs; they add about 0.6k on Base (NVDAc) and about
-1.9k on Robinhood Chain (AAPL). While a change is pending, one more read adds about 1k.
+| Stock leg, Coinbase (via `B20AssetParams` → registry → precompile) | ~58k |
+| Stock leg, Robinhood | ~65k |
 
 A synthetic quote reads two legs; a single-leg provider reads one.
 
@@ -328,7 +304,8 @@ A synthetic quote reads two legs; a single-leg provider reads one.
   on the pool's balances, not on price.
 - **A stock feed bound to the wrong family's adapter.** The pause flag only protects a token whose issuer
   operates it; bind each stock feed to the adapter of the token's own family (a B20 adapter refuses
-  non-B20 addresses; a Robinhood-style token without `oraclePaused()` stalls).
+  non-B20 addresses; a token without `oraclePaused()` stalls on `RobinhoodStockTokenParams`, and one
+  without `pauseManager()` on `BStockParams`).
 - **A stock feed bound to another token than the pool trades.** Nothing on-chain ties a feed's token to
   its share feed or to the provider's base token. The feed id commits to all three, but `createFeed`
   accepts any combination: the AAPL share with a TSLA token, or with a token whose multiplier the

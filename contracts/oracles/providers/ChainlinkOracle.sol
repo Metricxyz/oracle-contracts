@@ -15,36 +15,40 @@ import {IVerifierProxy, ReportV3, ReportV4, ReportHFS} from "../../interfaces/ID
 ///         PriceProvider consumes Chainlink feeds unchanged.
 ///         Registrationless: any feed id from a DON-VERIFIED report is stored — the
 ///         VerifierProxy signature check is the trust anchor, not a registry.
-/// @dev    Reads (`price(feedId, pool)` / `integratorPrice`) and the read-access layer come
+/// @dev    Reads (`price(feedId, factory)` / `integratorPrice`) and the read-access layer come
 ///         entirely from OracleBase; this contract only adds Data Streams ingestion.
 ///
 ///         Multi-version routing: Chainlink ships several VerifierProxy versions (v0.5.0, v0.5.1)
 ///         that may be deployed side by side on one chain, serving different DONs/feeds. Every
 ///         ingested payload is prefixed off-chain with a one-byte version tag; the oracle strips it
 ///         and forwards the rest to the VerifierProxy registered under that tag. A verifier flagged
-///         `supportsView` (v0.5.1) is verified via the fee-free `verifyView`; otherwise via the
+///         `supportsView` (v0.5.1) is verified via the gasless `verifyView`; otherwise via the
 ///         payable `verify`. See `verifierByTag` and `TAG_V050` / `TAG_V051`.
 contract ChainlinkOracle is OracleBase {
     using SafeCast for uint256;
     using EnumerableSet for EnumerableSet.UintSet;
 
     string public constant version = "1.1.0";
-    /// @notice Oracle family discriminator for off-chain introspection.
+    /// @notice Oracle family discriminator for off-chain introspection (matches the
+    ///         pusher/console `kind` vocabulary).
     string public constant kind = "chainlink-datastreams";
 
     /// @dev Per-report verification fee forwarded to `VerifierProxy.verify`. It is ZERO, and the
-    ///      deployment depends on it staying zero: Chainlink bills whitelisted consumers off-chain
-    ///      by subscription, and `verify` is called with `value: 0`.
+    ///      deployment depends on it staying zero: Chainlink's on-chain per-verification billing is
+    ///      effectively deprecated in favour of off-chain subscription billing for whitelisted
+    ///      consumers, and `verify{value: 0}` is retained for backwards compatibility. Confirmed with
+    ///      Chainlink for this deployment.
     ///
-    ///      Consequences of a nonzero effective fee:
+    ///      Consequences, so nobody "fixes" this by raising the constant:
     ///      - ingestion is NOT payable and there is no LINK `approve` path anywhere in `contracts/`,
-    ///        so a nonzero effective fee cannot be paid — pushes through that route would revert
-    ///        permanently; the on-chain remedy is rerouting the tag with `setVerifier` to a fee-free
-    ///        `verifyView` proxy, where one serves that feed on that chain (this fee is a
-    ///        `constant`, and `feeToken` is `immutable`);
+    ///        so a nonzero effective fee cannot be paid — pushes would revert permanently and the
+    ///        only remedy is a redeploy (this is a `constant`, and `feeToken` is `immutable`);
     ///      - `verify` is called BEFORE `_store`'s monotonic gate, so a nonzero fee would also make
     ///        the oracle pay for reports it then discards: anyone could replay an already-consumed
     ///        report, burn the fee and write nothing, draining the balance one verification at a time.
+    /// @custom:internal Confirmed with Chainlink for this deployment.
+    ///      If a chain ever requires on-chain payment, the fee-free v0.5.1 `verifyView` route is the
+    ///      intended escape hatch — register that proxy under `TAG_V051` (see `verifierByTag`).
     uint256 internal constant VERIFICATION_FEE = 0 wei;
 
     /// @dev Data Streams prices are 18-decimal; OracleData is 8-decimal (`decimals`). 1e18 / 1e8.
@@ -75,10 +79,10 @@ contract ChainlinkOracle is OracleBase {
     ///         arbitrary — ADMIN may register any tag byte → any proxy — but these are the
     ///         canonical defaults for the two supported Chainlink VerifierProxy versions.
     uint8 public constant TAG_V050 = 0x50; // v0.5.0 — payable `verify` only
-    uint8 public constant TAG_V051 = 0x51; // v0.5.1 — fee-free `verifyView` available
+    uint8 public constant TAG_V051 = 0x51; // v0.5.1 — gasless `verifyView` available
 
     /// @dev A registered VerifierProxy and how to call it. `supportsView == true` selects the
-    ///      fee-free `verifyView` path (v0.5.1); otherwise the payable `verify` path (v0.5.0).
+    ///      gasless `verifyView` path (v0.5.1); otherwise the payable `verify` path (v0.5.0).
     struct Verifier {
         IVerifierProxy proxy;
         bool supportsView;
@@ -133,13 +137,12 @@ contract ChainlinkOracle is OracleBase {
     ///         a single ADMIN key can point a tag at a contract that echoes back
     ///         whatever it is handed, after which any unprivileged caller can store arbitrary prices
     ///         for every pool on every feed of this oracle; `removeVerifier` likewise bricks a whole
-    ///         lane in one transaction. There is no timelock and no two-step handoff on the
-    ///         verifier routes, so the multisig IS the control — it is an operational invariant, not
-    ///         something the code enforces. `supportsView` is likewise an
-    ///         unverified assertion: nothing probes the target for `verifyView`. It only selects the
-    ///         method: `true` on a proxy without `verifyView` fails closed at push time (the call
-    ///         reverts and that tag stops ingesting), while `false` on a proxy that has both simply
-    ///         routes through the payable `verify`.
+    ///         lane in one transaction. There is no timelock and no two-step handoff anywhere in
+    ///         this repo, so the multisig IS the control — it is an operational invariant, not
+    ///         something the code enforces (accepted deliberately). `supportsView` is likewise an
+    ///         unverified assertion: nothing probes the target for `verifyView`. A wrong value fails
+    ///         closed (the call reverts and that tag stops ingesting), but only at push time, not
+    ///         here.
     function setVerifier(uint8 tag, address proxy, bool supportsView) external onlyRole(ADMIN_ROLE) {
         _setVerifier(tag, proxy, supportsView);
     }
@@ -186,8 +189,8 @@ contract ChainlinkOracle is OracleBase {
     /// @dev Routes a tagged payload to the right VerifierProxy version and returns the verified
     ///      report blob. The first byte is the version tag (set off-chain); the remainder is the
     ///      original DON full report forwarded to the proxy. v0.5.1 verifiers (`supportsView`) use
-    ///      the fee-free `verifyView`; v0.5.0 use the payable `verify`, forwarding the fixed
-    ///      VERIFICATION_FEE (zero; see above) from the contract balance. Virtual: a subclass can override.
+    ///      the gasless `verifyView`; v0.5.0 use the payable `verify`, paying a fixed fee from the
+    ///      contract balance. Virtual: a future stream family can override.
     function _verifyReport(bytes calldata taggedReport) internal virtual returns (bytes memory reportData) {
         require(taggedReport.length >= 1, EmptyPayload());
         uint8 tag = uint8(taggedReport[0]);
@@ -196,7 +199,7 @@ contract ChainlinkOracle is OracleBase {
 
         bytes calldata report = taggedReport[1:];
         if (v.supportsView) {
-            // v0.5.1: fee-free view verification (allowed from this non-view context; it still costs gas).
+            // v0.5.1: gasless, fee-free view verification (allowed from this non-view context).
             return v.proxy.verifyView(report);
         }
         return v.proxy.verify{value: VERIFICATION_FEE}(report, abi.encode(feeToken));
@@ -221,15 +224,16 @@ contract ChainlinkOracle is OracleBase {
 
     /*
      *
-     * Schema decode / normalize
+     * Schema decode / normalize — extension seam for future report versions
      *
      */
 
     /// @dev Dispatches on BOTH the feed-ID resolution nibble (ms ⇒ HFS family) AND the base schema
     ///      version. The resolution nibble is the top 4 bits of the 2-byte schema-version field, so we
-    ///      strip it (`& 0x0FFF`) before matching the schema. HFS ships only the v3-shaped schema
-    ///      (benchmarkPrice + bid/ask), so an ms feed whose base schema is not v3 fails closed.
-    ///      Virtual: a subclass can override it.
+    ///      strip it (`& 0x0FFF`) before matching: routing on the nibble alone would send any schema
+    ///      version ≥ 0x1000 to the HFS decoder. HFS currently ships only the v3-shaped schema
+    ///      (benchmarkPrice + bid/ask), so an ms feed whose base schema is not v3 fails closed rather
+    ///      than misdecoding. New families/versions plug in here (or override this in a subclass).
     function _decodeReport(bytes memory reportData)
         internal
         pure
@@ -249,13 +253,15 @@ contract ChainlinkOracle is OracleBase {
 
         // Fail closed on an UNKNOWN resolution nibble. Matching goes off the masked baseSchema (so
         // the ms lane can reuse the v3 schema id), which means the seconds lane by itself never
-        // looks at the nibble. This check makes a feedId with nibble 2..15 revert, so it is never
-        // decoded as seconds with its timestamp multiplied by 1000.
+        // looks at the nibble — without this check a feedId with nibble 2..15 would silently decode
+        // as seconds and have its timestamp multiplied by 1000. Unknown resolution must
+        // revert, not be assumed to be seconds.
         if (resolution != RESOLUTION_SECONDS) revert UnsupportedReportSchema(schemaVersion);
 
         if (baseSchema == REPORT_V3) return _normalizeV3(reportData);
         if (baseSchema == REPORT_V4) return _normalizeV4(reportData);
 
+        // --- future-version seam: add a branch / new struct here, or override _decodeReport ---
         revert UnsupportedReportSchema(schemaVersion);
     }
 

@@ -16,7 +16,7 @@ import {MockVerifierProxy} from "./mocks/MockVerifierProxy.sol";
 import {LazerTestPayload} from "./utils/LazerTestPayload.sol";
 import {TestOracle} from "./utils/TestOracle.sol";
 
-/// @notice End-to-end checks for saturation, asymmetric reports, and synthetic interval quoting.
+/// @notice End-to-end regressions for saturation, asymmetric reports, and synthetic interval quoting.
 /// @dev No external RPC, production signer, or live deployment is used.
 contract QuoteSafetyIntegrationTest is Test {
     uint256 private constant Q64 = 1 << 64;
@@ -77,7 +77,7 @@ contract QuoteSafetyIntegrationTest is Test {
         );
     }
 
-    function testChainlinkSaturationHaltsTwentyPercentBand() public {
+    function testAuditChainlinkSaturationHaltsTwentyPercentBand() public {
         ChainlinkOracle oracle = _chainlink();
         bytes32 feed = bytes32((uint256(3) << 240) | 1);
         oracle.updateReport(_report(feed, 100e18, 80e18, 120e18));
@@ -89,7 +89,7 @@ contract QuoteSafetyIntegrationTest is Test {
         p.getQuote();
     }
 
-    function testPythSaturationHaltsSignedTwentyPercentConfidence() public {
+    function testAuditPythSaturationHaltsSignedTwentyPercentConfidence() public {
         PythLazer implementation = new PythLazer();
         TransparentUpgradeableProxy proxy = new TransparentUpgradeableProxy(
             address(implementation), address(this), abi.encodeCall(PythLazer.initialize, (address(this)))
@@ -112,7 +112,7 @@ contract QuoteSafetyIntegrationTest is Test {
         p.getQuote();
     }
 
-    function testSyntheticQuoteCoversRatioOfConfidenceEdges() public {
+    function testAuditSyntheticQuoteCoversRatioOfConfidenceEdges() public {
         TestOracle oracle = new TestOracle(address(this), 60);
         bytes32 base = bytes32(uint256(1));
         bytes32 quote = bytes32(uint256(2));
@@ -127,7 +127,7 @@ contract QuoteSafetyIntegrationTest is Test {
         emit log_named_uint("confidence_edge_ratio_e12", conservativeAsk * 1e12 / Q64);
     }
 
-    function testAsymmetricChainlinkSpreadCoversUpperEdge() public {
+    function testAuditAsymmetricChainlinkSpreadCoversUpperEdge() public {
         ChainlinkOracle oracle = _chainlink();
         bytes32 feed = bytes32((uint256(3) << 240) | 1);
         oracle.updateReport(_report(feed, 100e18, 99e18, 103e18));

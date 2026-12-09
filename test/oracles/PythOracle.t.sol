@@ -26,7 +26,7 @@ contract PythOracleTest is Test {
     address trustedSigner;
     PythLazer pythLazer;
 
-    // Attributed-read harness: public getters are disabled, reads go via price(feedId, pool).
+    // Attributed-read harness: public getters are disabled, reads go via price(feedId, factory).
     MockPoolFactory factory;
     address pool;
 
@@ -181,16 +181,15 @@ contract PythOracleTest is Test {
     }
 
     /// @notice Beyond-drift feed timestamps are SKIPPED per feed, not reverted for the whole packet.
-    ///         The call succeeds and writes nothing, so one publisher with a fast clock cannot halt
-    ///         every other feed in the same provider-signed packet.
+    ///         The call succeeds and writes nothing, so one publisher with a fast clock can no
+    ///         longer halt every other feed in the same provider-signed packet.
     function test_fallback_skipsFeedsBeyondTimestampDrift() public {
         _fundOracle();
         // Block time far behind the per-feed FeedUpdateTimestamp → every feed is beyond drift
         vm.warp(updateTime - maxTimeDrift - 1);
         (bool ok,) = address(oracle).call(_buildCalldata());
-        // (that nothing is written is asserted in the LazerConsumer suite, which has read access; here
-        //  getOracleData/getOracleDataBulk are disabled — see test_getOracleData_disabled — and
-        //  price()/integratorPrice are gated)
+        // (that nothing is written is asserted in the LazerConsumer suite, which has read access;
+        //  reads are gated off on this oracle — see test_getOracleData_disabled)
         assertTrue(ok, "push succeeds; beyond-drift feeds are skipped individually");
     }
 

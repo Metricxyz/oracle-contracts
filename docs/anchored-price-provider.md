@@ -47,6 +47,13 @@ as wide as the source says. Widening does *not* reach the reference price. A sou
 reference of its own — exactly three words, with `bid <= reference <= ask` — or the read halts; the
 value is validated and then discarded.
 
+**Source reads and oracle events.** The provider calls the source with a plain call bounded to
+`SOURCE_GAS_LIMIT` (2,000,000) gas, so a source may read through state-changing oracle paths, and
+whatever it reads emits that path's own events. The `pool` field of those events does not name the
+swapping pool: a `PriceProvider` used as a source reads `price(feedId, pool)` with its caller (this
+provider) as `pool`, and an integrator read emits `PriceRead(msg.sender, feedId)`. A source over an
+oracle that answers only pools fails closed, since it reads for this provider, which is not a pool.
+
 **8-decimal quantization cover.** A Pyth or Chainlink mid represents a pre-normalization
 benchmark in `[mid, mid+1)/1e8`, so the upstream interval's upper edge is `(mid+1)/1e8 · (1 + u)`.
 Single-feed quoting applies the uncertainty and the margin to that upper bound: the ask is
@@ -69,11 +76,13 @@ quantum cannot mask a misconfigured `marginStep`.
 
 Contracts: `contracts/AnchoredPriceProvider.sol`, `contracts/AnchoredProviderFactory.sol`,
 interface `contracts/interfaces/IAnchoredProviderFactory.sol`. One factory instance is deployed **per
-chain**, with the chain's reference oracles admin-allow-listed on that same instance — Pyth +
-Chainlink on most chains, plus the `MultiplierOracle` on base and robinhood. On avalanche both are
-allow-listed, but the Pyth lane cannot ingest: Pyth Lazer has no code there. On megaeth only Pyth is
-allow-listed, because the Chainlink verifier has no code there (see `DEPLOYMENTS.md` for the
-deployed addresses and the per-chain notes).
+chain**, with the chain's reference oracles admin-allow-listed on that same instance — the
+`PythOracle`, the `PythCompressedOracle` and the `ChainlinkOracle` on most chains, plus the
+`MultiplierOracle` on base, robinhood and bsc. On avalanche the `PythOracle` and the
+`ChainlinkOracle` are allow-listed, but the Pyth lane cannot ingest: Pyth Lazer has no code there. On
+megaeth the `ChainlinkOracle` is not allow-listed, because the Chainlink verifier has no code there,
+and xlayer lists only the `ChainlinkOracle` (see `DEPLOYMENTS.md` for the deployed addresses and the
+per-chain notes).
 
 ---
 
@@ -95,14 +104,14 @@ permissionless but can only happen with parameters that were inside the admin-cu
 
 Before an APP can quote a feed:
 
-1. **Reference oracle on the factory allow-list** — the chain's `PythOracle` or `ChainlinkOracle`, or
-   the `MultiplierOracle` on base and robinhood (see [Step 1](#step-1--curate-the-oracle-allow-list-admin)).
+1. **Reference oracle on the factory allow-list** — the chain's `PythOracle`, `PythCompressedOracle`
+   or `ChainlinkOracle`, or the `MultiplierOracle` on base, robinhood and bsc (see [Step 1](#step-1--curate-the-oracle-allow-list-admin)).
    It supplies the shared `OracleData{ price, spread0, spread1, timestampMs }` (`price` an 8-decimal
    mid, `spread0` in 0.01-bps units).
-2. **Feed(s) have data in that oracle.** `PythOracle` and `ChainlinkOracle` are registrationless:
+2. **Feed(s) have data in that oracle.** `PythOracle`, `PythCompressedOracle` and `ChainlinkOracle` are registrationless:
    there is no feed registration (a `MultiplierOracle` feed is created with `createFeed`).
    Pool read registration is a separate step. There is no registrar role. A **Pyth / Chainlink** feed exists once its first provider-signed update
-   lands (while it has none, oracle reads revert `FeedNotFound`). Provider creation itself does not validate the feed — a provider
+   lands (a `PythCompressedOracle` feed, once its tuple is first written); while it has none, oracle reads revert `FeedNotFound`. Provider creation itself does not validate the feed — a provider
    anchored to a feed with no data deploys fine and halts at read time until data arrives.
 3. *(For live pool reads, not for creation itself)* the oracle's read-access layer
    must admit the consuming pool: its AMM factory `addApprovedFactory(factory)` + the pool
@@ -196,7 +205,7 @@ must implement their own saturation guard.
 with no explicit class. Without a `DEFAULT_CLASS` envelope, unclassified feeds revert
 `EnvelopeNotFound(DEFAULT_CLASS)` at create.
 
-> Production `DEFAULT_CLASS` envelope (identical on all ten chains):
+> Production `DEFAULT_CLASS` envelope (identical on all eleven chains):
 > `minMarginMin 1e11 (0.001 bps), minMarginMax 1e15 (10 bps), stalenessMin 0, stalenessMax 60 s,
 > spreadMultMax 2e18 (2.0×)`.
 >

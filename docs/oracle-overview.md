@@ -5,16 +5,16 @@ The standard providers in this repository derive them from an on-chain oracle.
 A custom provider may use other on-chain data instead.
 
 ```text
-Market maker's prices     Pyth Lazer updates     Chainlink Data Streams reports
-          |                       |                          |
-        pusher                  relayer                    relayer
-          |                       |                          |
-CompressedOracleV1           PythOracle                ChainlinkOracle
-          |                       |                          |
-          |              MultiplierOracle (tokenized         |
-          |              stocks: share x multiplier)         |
-          |                       |                          |
-          +-----------------------+--------------------------+
+Market maker's prices     Pyth Lazer updates         Pyth Lazer PackedEvm    Chainlink Data Streams reports
+          |                       |                          |                       |
+        pusher                  relayer                    relayer                 relayer
+          |                       |                          |                       |
+CompressedOracleV1           PythOracle             PythCompressedOracle       ChainlinkOracle
+          |                       |                          |                       |
+          |              MultiplierOracle (tokenized         |                       |
+          |              stocks: share x multiplier)         |                       |
+          |                       |                          |                       |
+          +-----------------------+--------------------------+-----------------------+
                                   |
                  PriceProvider / AnchoredPriceProvider
                                   |
@@ -32,25 +32,29 @@ that the price is economically correct or that someone will keep publishing it.
 
 ## Choose an oracle
 
-| | CompressedOracleV1 | PythOracle | ChainlinkOracle | MultiplierOracle |
-| --- | --- | --- | --- | --- |
-| Price source | Feed creator | Pyth Lazer | Chainlink Data Streams (v3/v4 and High Frequency Streams) | A share feed on its underlying oracle (the deployed one reads the chain's `PythOracle`) × the token issuer's multiplier |
-| Publisher | Creator, delegated pusher, or relay of a creator-signed word | Anyone forwarding a valid Lazer update | Anyone forwarding a report accepted by the configured verifier | None of its own: the share feed's publisher, and the issuer for the multiplier and pause flag |
-| Feed identity | Creator + chain ID + slot + position | Lazer `uint32` ID represented as `bytes32` | Full Data Streams `bytes32` ID | Hash of (share feed, token, params adapter) |
-| Feed creation | First accepted slot update; no registry | First accepted verified update | First accepted verified report | Permissionless `createFeed` |
-| Storage update | All four positions of a slot, sharing one timestamp | Per feed | Per feed | None; read live from the share feed and the adapter |
-| On-chain reads | Open | Registered pool during its swap, or approved integrator | Registered pool during its swap, or approved integrator | Registered pool during its swap, gated like the underlying oracle (registration on the underlying feed); no `integratorPrice` path |
-| Chains | All ten | All ten; deployed on avalanche but not ingesting | All ten; deployed on megaeth but not ingesting | base, robinhood |
+| | CompressedOracleV1 | PythOracle | PythCompressedOracle | ChainlinkOracle | MultiplierOracle |
+| --- | --- | --- | --- | --- | --- |
+| Price source | Feed creator | Pyth Lazer | Pyth Lazer, `PackedEvm` payload | Chainlink Data Streams (v3/v4 and High Frequency Streams) | A share feed on its underlying oracle (the deployed one reads the chain's `PythOracle`) × the token issuer's multiplier |
+| Publisher | Creator, delegated pusher, or relay of a creator-signed word | Anyone forwarding a valid Lazer update | Anyone forwarding a valid signed `PackedEvm` envelope | Anyone forwarding a report accepted by the configured verifier | None of its own: the share feed's publisher, and the issuer for the multiplier and pause flag |
+| Feed identity | Creator + chain ID + slot + position | Lazer `uint32` ID represented as `bytes32` | Tuple of 1–4 ascending Lazer IDs + position (`feedIdOf`) | Full Data Streams `bytes32` ID | Hash of (share feed, token, params adapter) |
+| Feed creation | First accepted slot update; no registry | First accepted verified update | First verified write of its tuple | First accepted verified report | Permissionless `createFeed` |
+| Storage update | All four positions of a slot, sharing one timestamp | Per feed | Per tuple of up to four feeds, sharing one timestamp | Per feed | None; read live from the share feed and the adapter |
+| On-chain reads | Open | Registered pool during its swap, or approved integrator | Registered pool during its swap, or approved integrator | Registered pool during its swap, or approved integrator | Registered pool during its swap, gated like the underlying oracle (registration on the underlying feed); no `integratorPrice` path |
+| Chains | All eleven | All but xlayer; deployed on avalanche but not ingesting | All but avalanche and xlayer | All eleven; deployed on megaeth but not ingesting | base, robinhood, bsc |
 
-Publishing examples for all three lanes live in the [pusher package](https://github.com/Metricxyz/mm-pusher-ts),
-a separate repository.
+The eleven chains are ethereum, base, arbitrum, bsc, polygon, avalanche, monad, megaeth, hyperevm,
+robinhood and xlayer; [DEPLOYMENTS.md](DEPLOYMENTS.md) records the addresses per chain.
+
+Publishing examples for `CompressedOracleV1`, `PythOracle` and `ChainlinkOracle` live in the
+[pusher package](https://github.com/Metricxyz/mm-pusher-ts), a separate repository. The
+`PythCompressedOracle` push format is in its [reference](pyth-compressed-oracle.md).
 
 Pyth and Chainlink separate **publishing** from **read access**. Publishing a feed
 does not register a pool to read it. See [read access](oracle-reference.md#read-access).
 Their configuration authorities also matter: for example, the Chainlink oracle's
 admin controls the verifier routes.
 
-Feed identities on `CompressedOracleV1`, `PythOracle` and `ChainlinkOracle` carry no token
+Feed identities on `CompressedOracleV1`, `PythOracle`, `PythCompressedOracle` and `ChainlinkOracle` carry no token
 metadata; the feed's economic meaning must match the provider's declared token pair. The deployer must
 ensure that match for the provider's `baseToken` and `quoteToken`. Check the
 [deployment record](DEPLOYMENTS.md) for chain availability and dependencies.

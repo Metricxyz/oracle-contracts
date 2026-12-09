@@ -9,8 +9,7 @@ import {TestOracle} from "./utils/TestOracle.sol";
 import {MockPoolFactory} from "./mocks/MockPoolFactory.sol";
 import {MockAnchorSource} from "./mocks/MockAnchorSource.sol";
 
-/// @notice Independent containment and failure-boundary checks: a quote must bracket the exact
-///         upstream interval, and an input that cannot be covered must halt rather than quote.
+/// @notice Independent containment and failure-boundary checks for AUD-02 and AUD-04.
 contract QuoteSafetyTest is Test {
     uint256 private constant Q64 = 1 << 64;
     uint256 private constant MARGIN = 5e13;
@@ -139,8 +138,8 @@ contract QuoteSafetyTest is Test {
 
     /// @notice Single-feed twin of the synthetic containment fuzz: the quote must bracket the exact
     ///         rational upstream interval around a real price INSIDE its E8 quantum, with the oracle
-    ///         uncertainty scaled by the multiplier. The ask must cover (mid+1)·(1+u): quantization and
-    ///         uncertainty compound.
+    ///         uncertainty scaled by the multiplier. The ask must cover (mid+1)·(1+u), so quantization
+    ///         and uncertainty compound rather than compete in a max.
     function testFuzzSingleFeedContainsUnroundedInputInterval(
         uint64 rawMid,
         uint16 rawSpread,

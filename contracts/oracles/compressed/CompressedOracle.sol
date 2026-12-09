@@ -19,17 +19,15 @@ import {ICompressedOracleV1} from "../../interfaces/ICompressedOracleV1.sol";
 ///
 ///         A creator owns 256 slots × 4 positions in their own namespace and simply
 ///         pushes into them (directly, or through pushers delegated via `allowPushers`).
-///         A never-pushed slot reads as price 0 / timestamp 0, which every consumer
-///         already rejects; a never-pushed position in a written slot reads price 0 with
-///         the slot's timestamp, and its zero price halts consumers. No seeding or creation
-///         step is needed.
+///         A never-pushed position reads as price 0 / timestamp 0, which every consumer
+///         already rejects as stale — no seeding or creation step is needed.
 contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
-    /// @notice Oracle family discriminator for off-chain introspection.
+    /// @notice Oracle family discriminator for off-chain introspection (matches the
+    ///         pusher/console `kind` vocabulary).
     string public constant kind = "compressed";
     /// @dev Discriminates the PUSH WIRE FORMAT for off-chain pushers: push calldata is prefixed with
-    ///      one byte that the fallback skips without checking. Pushers send 0x00, and no selector of
-    ///      this contract starts with 0x00, so a push cannot be dispatched to a function. Builds that
-    ///      share this version share that format.
+    ///      a zero byte so a slot word can never collide with a function selector. Builds that share
+    ///      this version share that format.
     string public constant version = "1.1.0";
 
     mapping(address => address) public namespaceRemapping;
@@ -38,7 +36,7 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
     ///         `allowPushers` requires each new consent to carry a STRICTLY GREATER deadline, so a
     ///         signature is single-use: once consumed it can never re-establish the delegation
     ///         (e.g. after the pusher called `revokePusher`). The deadline doubles as a monotonic
-    ///         nonce, so a consent cannot be replayed even before its deadline passes.
+    ///         nonce, closing the replay window the deadline alone left open.
     mapping(address pusher => mapping(address creator => uint256 deadline)) public usedPusherDeadline;
 
     uint256 private constant MAX_PER_SLOT = 4;
@@ -48,7 +46,7 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
     uint256 private constant X80 = 0xFFFFFFFFFFFFFFFFFFFF;
 
     constructor(address _owner, uint256 maxTimeDrift) OracleBase(_owner, maxTimeDrift) {
-        // feedIds reserve 80 bits for the chain id (EIP-2294 caps real ids well below that).
+        // feedIds reserve 80 bits for the chain id (EIP-2294 caps real ids well below).
         require(block.chainid <= X80);
     }
 
@@ -79,7 +77,7 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
         require(creator != address(0), FeedNotFound(feedId));
     }
 
-    /// Default guard authority, until an explicit stateGuard is accepted: the feed's creator,
+    /// Guard authority before an explicit stateGuard is accepted = the feed's creator,
     /// decoded from the feedId itself.
     function _defaultGuard(bytes32 feedId) internal view override returns (address creator) {
         (creator,,) = _unpackFeedId(feedId);
@@ -116,11 +114,9 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
         CompressedOracleData memory compressed = _selectCompressedData(_layout, positionIndex);
 
         if (compressed.s1 == 0xff && compressed.s0 == 0xff) {
-            // Reserved 0xff/0xff codebook combo = stalled marker → return price 0, timestampMs 0 and
-            // the stall sentinel (65535) in both spreads, so price() yields mid 0, spread 65535 and
-            // refTime 0 and the provider halts. This pair is the only EXPLICIT stall marker (stale,
-            // zero or guard-breaching data, and an extreme confidenceParam, halt providers too): a
-            // genuine wide spread saturates at Codebook256.MAX_VALUE = 10_000, which in 0.01-bps
+            // Reserved 0xff/0xff codebook combo = stalled marker → emit the stall sentinel (65535) so
+            // the provider halts. This pair is the ONLY way a compressed feed can halt a provider:
+            // a genuine wide spread saturates at Codebook256.MAX_VALUE = 10_000, which in 0.01-bps
             // units is 1% — well below the plain PriceProvider's 5% circuit breaker, so a compressed
             // feed can never trip that breaker no matter how wide the real market gets.
             data.spread1 = STALL_SPREAD;
@@ -134,8 +130,6 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
         data.timestampMs = _layout.timestampMs;
     }
 
-    /// @dev Decodes the slot word stored at `slotIndex`, which is the full storage key from
-    ///      `_oracleSlot` (creator << 96 | slot index), not the 8-bit slot index.
     function _loadSlotLayout(bytes32 slotIndex) internal view returns (SlotLayout memory _layout) {
         uint256 slotValue;
         assembly ("memory-safe") {
@@ -183,9 +177,10 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
     /// @dev    NOT view, because it emits `PriceRead`. That event is the read half of the off-chain
     ///         builder's (oracle, feed) join: `FeedUpdated(feedId)` sequences the maker update ahead
     ///         of the matching `PriceRead(pool, feedId)` on the same oracle. Every oracle family
-    ///         emits `FeedUpdated` on write; `PriceRead` supplies the other half of the join.
+    ///         emits `FeedUpdated` on write, so without this the compressed lane could only ever
+    ///         supply half the join.
     ///
-    ///         TWO LIMITS:
+    ///         TWO LIMITS, both by design and neither fixable here:
     ///
     ///         `pool` is a CLAIM, not a fact. The providers oracle verifies it — `IPool(pool).inSwap()
     ///         == msg.sender` binds the read to a pool that authorized the calling provider — but this
@@ -193,7 +188,7 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
     ///         is the real pool (the provider forwards its own msg.sender); called directly it is
     ///         whatever the caller passed. Attribute accordingly.
     ///
-    ///         The log is NOT a complete record of reads. This contract is open: it
+    ///         The log is NOT a complete record of reads. This contract is deliberately open: it
     ///         inherits `Extsload`, and `getOracleData` / `getOracleDataBulk` stay `view`. Anyone can
     ///         read the same data through those and emit nothing. `PriceRead` covers the `price()`
     ///         path, not every read.
@@ -221,7 +216,7 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
      */
 
     /// @notice Delegates pusher wallets into the caller's namespace. The pusher's EIP-191
-    ///         signature is REQUIRED, so nobody can remap a foreign pusher
+    ///         signature is REQUIRED — without it anyone could remap a foreign pusher
     ///         wallet into their own namespace and silently swallow its pushes. The
     ///         deadline is likewise required and, via `usedPusherDeadline`, doubles as a
     ///         monotonic nonce: each consent must carry a strictly greater deadline than the
@@ -261,12 +256,10 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
     ///         mechanism exists to let a SINGLE feed creator unblock its own stuck nonce — it is not
     ///         a way to share one pusher contract between creators, and nothing here prevents that
     ///         misuse. If two creators both authorize the same pusher contract, the second silently
-    ///         takes the namespace. The first cannot remove it with `removePushers`, which reverts once
-    ///         the slot belongs to someone else, but can reclaim it by authorizing again while the
-    ///         pusher still answers `isPusher` for it — so the two creators can take it back and forth.
-    ///         A word pushed after the takeover lands in the wrong creator's namespace and reads back
-    ///         as fresh, valid data — it is not caught by the stale-data fail-close. Do not share
-    ///         pusher contracts.
+    ///         takes the namespace, and the first cannot take it back: `removePushers` reverts once
+    ///         the slot belongs to someone else. A word pushed after the takeover lands in the wrong
+    ///         creator's namespace and reads back as fresh, valid data — it is not caught by the
+    ///         stale-data fail-close. Do not share pusher contracts.
     function allowContractPushers(address[] calldata pushers) external {
         uint256 l = pushers.length;
         for (uint256 i; i < l; i++) {
@@ -356,15 +349,12 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
         return true;
     }
 
-    /// @notice Push path. Calldata = [prefix:1] + N × 32-byte slot words:
+    /// @notice Push path. Calldata = [zero_byte:1] + N × 32-byte slot words:
     ///         [data0:6][data1:6][data2:6][data3:6][ts:7][slotId:1]
-    ///         The prefix byte is skipped and not checked; pushers send 0x00 (see `version`).
     ///         The sender pushes into `namespaceRemapping[msg.sender]`, falling back to
     ///         its OWN namespace — a creator needs zero setup transactions to start
-    ///         pushing. Each word carries its own timestamp, gated by monotonicity and by
-    ///         a future-drift check on whole seconds (floor(timestampMs / 1000) <= block.timestamp +
-    ///         MAX_TIME_DRIFT), so there is no deadline prefix. A word that is not newer is skipped; a
-    ///         word beyond the drift reverts the whole push (FutureTimestamp).
+    ///         pushing. Each word carries its own timestamp (monotonicity is the only
+    ///         freshness gate), so there is no deadline prefix.
     fallback() external override {
         uint256 end;
         uint256 namespace;
@@ -385,7 +375,7 @@ contract CompressedOracleV1 is OracleBase, ICompressedOracleV1 {
             assembly ("memory-safe") {
                 word := calldataload(ptr)
             }
-            // casting to 'uint8' is safe: we want the LSB
+            // casting to 'uint8' is safe we want LSB
             // forge-lint: disable-next-line(unsafe-typecast)
             uint8 slotId = uint8(word);
             TimeMs timestampMs = toTimeMs(word >> 8 & X56);

@@ -34,9 +34,9 @@ contract CompressedOracleRegistrationlessTest is Test {
 
         // The push path is the raw-calldata fallback. The leading zero byte (added by _wordAt) makes
         // the first 4 bytes of calldata 0x00...., which matches no function selector (none start with
-        // 0x00), so dispatch always hits the fallback regardless of the fuzzed price — even values
-        // equal to a selector (e.g. 0x89f7d2cc getCompressedOracle, 0x04baa00b kind, revokePusher).
-        // A single word suffices.
+        // 0x00), so dispatch always hits the fallback regardless of the fuzzed price — even the values
+        // that once collided with a selector (e.g. 0x89f7d2cc getCompressedOracle, 0x04baa00b kind,
+        // revokePusher). A single word suffices; the old sibling-slot prefix workaround is obsolete.
         vm.prank(creator);
         (bool ok,) = address(oracle).call(_wordAt(slotId, pos, raw, tsMs));
         assertTrue(ok, "push failed");
@@ -99,8 +99,7 @@ contract CompressedOracleRegistrationlessTest is Test {
 
     /*
      * d. push into a never-"created" slot, then price() returns the data with no registration.
-     *    A feedId in a never-written slot reads ts=0/price=0; an unwritten position in a written
-     *    slot reads price 0 with the slot's timestamp (asserted below).
+     *    A never-pushed feedId reads ts=0/price=0.
      */
     function testZeroSetupPushThenPrice() public {
         address creator = address(0xABCD);

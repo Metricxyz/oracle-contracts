@@ -34,7 +34,7 @@ contract ChainlinkOracleTest is Test {
 
     ChainlinkOracle private oracle;
     MockVerifierProxy private verifier; // v0.5.0-style: payable verify
-    MockVerifierProxy private verifierView; // v0.5.1-style: fee-free verifyView
+    MockVerifierProxy private verifierView; // v0.5.1-style: gasless verifyView
     MockPoolFactory private factory;
     address private pool;
     uint16 private spreadCase;
@@ -140,7 +140,7 @@ contract ChainlinkOracleTest is Test {
 
     /// @notice spread0 is emitted in 0.01-bps units (fraction × 1e6), matching the compressed
     ///         lane / codebook and the provider math (× confidenceParam / 1e10, so 10_000 = 1×).
-    ///         The 20-bps bid/ask must store as 2000, NOT 20.
+    ///         The 20-bps bid/ask must store as 2000, NOT 20. This is the confidence-scaling fix.
     function test_v3_spreadInHundredthsOfBps() public {
         bytes32 feedId = _v3Feed(2);
         oracle.updateReport(_v3(feedId, PRICE, BID, ASK, uint32(T0)));
@@ -200,7 +200,7 @@ contract ChainlinkOracleTest is Test {
         _assertSpreadBothSchemas(100e18, 100e18, 1065533e14, 65_533);
         _assertSpreadBothSchemas(100e18, 100e18, 1065534e14, 65_534);
         _assertSpreadBothSchemas(100e18, 100e18, 1065534e14 + 1, 65_534);
-        // The 4% half-width is representable, but the 7% maximum deviation must saturate.
+        // Half-width was 4% and representable; maximum deviation is 7% and must saturate.
         _assertSpreadBothSchemas(100e18, 99e18, 107e18, 65_534);
     }
 
@@ -225,11 +225,11 @@ contract ChainlinkOracleTest is Test {
         assertGe(width, uint256(int256(ask) - int256(price)) * 1e6);
         assertGe(width, uint256(int256(price) - int256(bid)) * 1e6);
         if (spread > 0) {
-            uint256 narrowerWidth = uint256(int256(price)) * (spread - 1);
+            uint256 previousWidth = uint256(int256(price)) * (spread - 1);
             assertTrue(
-                narrowerWidth < uint256(int256(ask) - int256(price)) * 1e6
-                    || narrowerWidth < uint256(int256(price) - int256(bid)) * 1e6,
-                "a spread one unit smaller cannot cover both edges"
+                previousWidth < uint256(int256(ask) - int256(price)) * 1e6
+                    || previousWidth < uint256(int256(price) - int256(bid)) * 1e6,
+                "the previous spread unit cannot cover both edges"
             );
         }
     }
@@ -377,12 +377,13 @@ contract ChainlinkOracleTest is Test {
 
     /// @notice `VERIFICATION_FEE` is zero and the whole Chainlink lane depends on it staying zero —
     ///         ingestion is not payable, `feeToken` is immutable, and there is no LINK approve path
-    ///         anywhere, so a nonzero effective fee is unpayable and would brick that route until the
-    ///         tag is rerouted to a fee-free verifier serving that feed.
+    ///         anywhere, so a nonzero effective fee is unpayable and would brick the lane until
+    ///         redeploy.
     ///
-    ///         Pin the ZERO, not a tautology: `balBefore - balance == verifier.received()` holds for
-    ///         ANY fee value — the mock simply banks whatever it is sent — so only a direct check of
-    ///         the constant catches a nonzero fee.
+    ///         Pin the ZERO, not a tautology. Asserting
+    ///         `balBefore - balance == verifier.received()` would hold for ANY fee value — the mock
+    ///         simply banks whatever it is sent — and would stay green after the constant
+    ///         was raised, which is exactly the change this test guards.
     function test_verify_spendsExactlyZeroFee() public {
         bytes32 feedId = _v3Feed(1);
 
@@ -396,8 +397,8 @@ contract ChainlinkOracleTest is Test {
     /// @notice The failure mode the zero-fee assumption is protecting against, made explicit: point
     ///         the lane at a verifier whose FeeManager quotes a real fee, and ingestion reverts
     ///         permanently — the oracle cannot pay it, however much native it is holding. This is why
-    ///         `VERIFICATION_FEE` stays zero, and why the v0.5.1 `verifyView` route (fee-free) is the
-    ///         escape hatch.
+    ///         `VERIFICATION_FEE` must not be "fixed by" raising the constant, and why the v0.5.1
+    ///         `verifyView` route (fee-free) is the intended escape hatch.
     function test_verify_nonzeroFeeBricksIngestion() public {
         verifier.setRequiredFee(1 wei);
         assertGt(address(oracle).balance, 0, "oracle is funded, and it still cannot pay");
@@ -415,7 +416,7 @@ contract ChainlinkOracleTest is Test {
         assertEq(mid, MID8, "verifyView path still ingests");
     }
 
-    // ── v0.5.1 fee-free verifyView routing ───────────────────────────────
+    // ── v0.5.1 gasless verifyView routing ───────────────────────────────
 
     /// @notice A report tagged for the v0.5.1 proxy is verified through `verifyView`: it stores and
     ///         reads back identically to the payable path, and takes no fee from either verifier.

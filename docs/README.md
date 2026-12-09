@@ -1,6 +1,6 @@
 # Oracle contracts
 
-On-chain price oracle suite for EVM chains: three oracle implementations that ingest signed or
+On-chain price oracle suite for EVM chains: four oracle implementations that ingest signed or
 compressed off-chain price updates, a multiplier oracle that turns a share feed into a
 tokenized-stock feed, plus standard price providers that shape those raw oracle reads into the
 bid/ask/reference quotes a pool or protocol consumes.
@@ -13,18 +13,21 @@ bid/ask/reference quotes a pool or protocol consumes.
 - **`PythOracle`** — consumes Pyth Lazer signed price-update payloads. Any feed id carried inside a
   Lazer-signed payload is stored on push, subject to the oracle's timestamp and value checks; the
   signature check is the only trust anchor.
+- **`PythCompressedOracle`** — consumes Pyth Lazer `PackedEvm` payloads, feeds that Pyth signs
+  together in groups of up to four; each group is stored as one 32-byte word, keyed by its tuple of
+  Lazer ids, and decoded on read (`PackedEvmLib`). See [the reference](pyth-compressed-oracle.md).
 - **`ChainlinkOracle`** — consumes Chainlink Data Streams reports (v3/v4 + High Frequency Streams),
   verified through a Chainlink `VerifierProxy`, and normalizes them to the same on-chain format the
   Pyth path uses.
 - **`MultiplierOracle`** — prices tokenized stocks whose redemption ratio is an on-chain multiplier
-  (ERC-8056 "Scaled UI Amount": Coinbase B20 Assets, Robinhood Stock Tokens) as
+  (ERC-8056 "Scaled UI Amount": Coinbase B20 Assets, Robinhood Stock Tokens; Binance bStocks) as
   `share price × multiplier` over a share feed on a `PythOracle` or `ChainlinkOracle` (the deployed
   instances read the chain's `PythOracle`). It ingests no updates of its own; the
   multiplier and the issuer's corporate-action pause flag come from an allow-listed params adapter
-  per token family (`B20AssetParams`, `RobinhoodStockTokenParams`).
+  per token family (`B20AssetParams`, `RobinhoodStockTokenParams`, `BStockParams`).
 
-Both `PythOracle` and `ChainlinkOracle` are registrationless and token-free: a feed exists once its
-first verified update lands, and token metadata lives on the price providers (as constructor
+`PythOracle`, `PythCompressedOracle` and `ChainlinkOracle` are registrationless and token-free: a
+feed exists once its first verified update lands, and token metadata lives on the price providers (as constructor
 immutables), not on the oracles.
 
 On top of the oracles sit the **price providers**: `PriceProvider` (attributed, access-gated reads,
@@ -47,6 +50,7 @@ off-chain publishers (see the pusher package)
 On-chain oracles
   ├─ CompressedOracleV1   codebook-compressed, packed feedId, no registry
   ├─ PythOracle           Pyth Lazer signed payloads
+  ├─ PythCompressedOracle Pyth Lazer PackedEvm payloads, one word per tuple of up to 4 feeds
   ├─ ChainlinkOracle      Chainlink Data Streams verified reports
   └─ MultiplierOracle     share feed × issuer multiplier (tokenized stocks; deployed over PythOracle)
         │  price(feedId, pool)
@@ -84,6 +88,7 @@ Requires [Foundry](https://book.getfoundry.sh/); solc is pinned to `0.8.33` in `
 | Configure an anchored provider | [APP creation](anchored-price-provider-quickstart.md) | [APP reference](anchored-price-provider.md) |
 | Configure a plain provider | [Plain provider creation](price-provider-quickstart.md) | [PriceProvider.sol](../contracts/PriceProvider.sol) |
 | Price a tokenized stock | [Multiplier oracle quickstart](multiplier-oracle-quickstart.md) | [Multiplier oracle reference](multiplier-oracle.md) |
+| Push or read Pyth Lazer `PackedEvm` payloads | [Pyth compressed oracle reference](pyth-compressed-oracle.md) | [Relay format](relay-payload-format.md) |
 
 ## Sources of truth
 
@@ -95,9 +100,9 @@ Requires [Foundry](https://book.getfoundry.sh/); solc is pinned to `0.8.33` in `
 | Quote units and read semantics | [Oracle reference](oracle-reference.md) |
 | Factory allowlists, envelopes, pool registrations and live feed data | The selected contracts on the selected chain |
 
-The five core contracts are deployed on ten production chains at the same address on every chain;
-two lanes are deployed but cannot ingest updates (avalanche's Pyth lane and megaeth's Chainlink lane).
-The multiplier oracle and its adapters are deployed on base and robinhood. See
+The core contracts are deployed on eleven production chains at the same address on every chain that
+carries them; two lanes are deployed but cannot ingest updates (avalanche's Pyth lane and megaeth's
+Chainlink lane). The multiplier oracle and its adapters are deployed on base, robinhood and bsc. See
 [DEPLOYMENTS.md](DEPLOYMENTS.md) for the matrix and per-chain notes.
 
 The provider-creation scripts take the factory and oracle addresses explicitly, from
@@ -112,9 +117,9 @@ health checks.
 | Path | Contents |
 | --- | --- |
 | `contracts/` | Oracle and price-provider implementations and interfaces (`contracts/interfaces/`) |
-| `contracts/oracles/` | `CompressedOracleV1`, `PythOracle`, `ChainlinkOracle`, `MultiplierOracle` with its params adapters (`contracts/oracles/multiplier/`), and shared bases/utilities (`Codebook256`, `U64x32`, `TimeMs`, `LazerConsumer`, `Extsload`) |
+| `contracts/oracles/` | `CompressedOracleV1`, `PythOracle`, `PythCompressedOracle`, `ChainlinkOracle`, `MultiplierOracle` with its params adapters (`contracts/oracles/multiplier/`), and shared bases/utilities (`Codebook256`, `U64x32`, `TimeMs`, `LazerConsumer`, `PackedEvmLib`, `Extsload`) |
 | `script/` | The provider-creation paths: `CreateAnchoredProvider.s.sol` and `CreatePriceProvider.s.sol`, and their shell wrappers |
-| `test/` | Foundry test suites per contract and per behavior (e.g. `QuoteSafety`, `OracleBaseReadAccess`): provider and factory suites at the top level, `PythOracle`/`ChainlinkOracle` suites in `test/oracles/`, and `test/oracles/{compressed,multiplier,utils}/` for those oracle directories |
+| `test/` | Foundry test suites per contract and per behavior (e.g. `QuoteSafety`, `OracleBaseReadAccess`): provider and factory suites at the top level, `PythOracle`/`PythCompressedOracle`/`ChainlinkOracle` suites in `test/oracles/`, and `test/oracles/{compressed,multiplier,utils}/` for those oracle directories |
 | `docs/` | This documentation, the deployment record and the security policy |
 | `skills/` | An agent-executable runbook (Agent Skills format) for provider creation |
 | `licenses/` | Full text of the two licenses used in this repository |
@@ -131,7 +136,8 @@ This repository uses a mixed license, matching each file's own `SPDX-License-Ide
   `contracts/AnchoredPriceProvider.sol`, `contracts/AnchoredProviderFactory.sol`,
   `contracts/PriceProviderFactory.sol`,
   `contracts/oracles/compressed/CompressedOracle.sol`, `contracts/oracles/compressed/OracleBase.sol`,
-  `contracts/oracles/providers/OracleBase.sol`, `contracts/oracles/utils/LazerConsumer.sol`
+  `contracts/oracles/providers/OracleBase.sol`, `contracts/oracles/providers/PythCompressedOracle.sol`,
+  `contracts/oracles/utils/LazerConsumer.sol`
   (original parser code; it imports `PythLazer`/`PythLazerStructs` from Pyth's `pyth-lazer-sdk` and
   `Math`/`SafeCast` from OpenZeppelin, which keep their own licenses under `lib/`).
 - **MIT** ([`licenses/MIT_LICENSE`](../licenses/MIT_LICENSE)) — everything else: interfaces,
@@ -182,7 +188,17 @@ git rev-parse audit-8b72555:contracts   # f2fd9c61adb7d3931a47f5f48718ca1e387afa
 
 Since `8b72555`:
 
-- **New contracts, not covered by the audits above:** the multiplier oracle for tokenized stocks (`MultiplierOracle`, `ScheduledMultiplier`, and the `B20AssetParams` and `RobinhoodStockTokenParams` adapters, with the `IOracleParams` and `IScaledUIAmount` interfaces). It is deployed on Base and Robinhood only; see [DEPLOYMENTS.md](DEPLOYMENTS.md#multiplier-lane-base-and-robinhood).
+- **New contracts, not covered by the audits above:**
+  - the multiplier oracle for tokenized stocks: `MultiplierOracle` and its params adapters
+    `B20AssetParams`, `RobinhoodStockTokenParams` and `BStockParams`, with the `IOracleParams`,
+    `IScaledUIAmount` and `IBStock` interfaces. It is deployed on base, robinhood and bsc; see
+    [DEPLOYMENTS.md](DEPLOYMENTS.md#multiplier-lane-base-robinhood-and-bsc).
+  - `PythCompressedOracle`, the Pyth Lazer oracle for `PackedEvm` payloads, with the `PackedEvmLib`
+    library ([reference](pyth-compressed-oracle.md)).
 - **Quote changes:** `PriceProvider` now includes the confidence spread in its minimum ask, and `AnchoredPriceProvider` (direct, non-synthetic feeds) includes the half-spread and minimum margin in its minimum ask.
+- **Source reads:** `AnchoredPriceProvider` (`version()` `1.1.1`) reads its source with a plain call
+  bounded to 2,000,000 gas, where the audited code used a static call bounded to 500,000 gas.
+- **Oracle base:** `OracleBase.price` and `OracleBase.integratorPrice` are `virtual`, so
+  `PythCompressedOracle` can override them; `IPricedOracle.price` names its return values by unit.
 
 Every other change is to comments and documentation.

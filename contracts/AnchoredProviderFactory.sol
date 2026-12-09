@@ -10,10 +10,8 @@ import {IAnchoredProviderFactory} from "./interfaces/IAnchoredProviderFactory.so
 
 /// @notice Anchor Factory: deploys AnchoredPriceProviders against an ADMIN-curated allow-list of
 ///         reference oracles, with clamp parameters validated against multisig-tuned pair-class
-///         envelopes. createAnchoredProvider names which allow-listed oracle to anchor to; provenance is
-///         then the machine-checkable predicate `recognizedFactory.isProvider(p)`. It proves the provider
-///         came from this factory within its envelope — not that its feeds have data, that its pair
-///         matches them, or that a pool may read them.
+///         envelopes. createAnchoredProvider names which allow-listed oracle to anchor to; public-pool
+///         eligibility is then the machine-checkable predicate `recognizedFactory.isProvider(p)`.
 ///         The allow-list starts EMPTY at construction and is populated/curated via addOracle /
 ///         removeOracle (admin) — removal only blocks NEW providers; already-deployed providers keep
 ///         their immutable oracle and stay isProvider()==true.
@@ -27,7 +25,7 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
 
     /// @notice Fallback envelope class for feeds with no explicit class (feedClass == 0). Admins
     ///         configure it via setEnvelope(DEFAULT_CLASS, ...); until then, unassigned feeds revert
-    ///         EnvelopeNotFound(DEFAULT_CLASS) at create — the envelope bound is never bypassed.
+    ///         EnvelopeNotFound(DEFAULT_CLASS) at create — the audit-once bound is never bypassed.
     bytes32 public constant DEFAULT_CLASS = keccak256("AnchoredProviderFactory.DEFAULT_CLASS");
 
     // ── AnchoredPriceProvider hard bounds (mirrored for envelope validation) ──
@@ -98,9 +96,8 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
 
     function setEnvelope(bytes32 classId, Envelope calldata envelope) external override onlyRole(ADMIN_ROLE) {
         // Reject empty class and inverted ranges, AND any corner that the provider constructor would
-        // reject — so every in-envelope value of the three bounded parameters is constructor-valid and,
-        // for those, create() fails with ParamsOutOfEnvelope rather than a provider revert. marginStep,
-        // the token pair and the initial config are not envelope-bound and can still revert there.
+        // reject — so every point inside an accepted envelope is constructor-valid and create() can
+        // only fail with ParamsOutOfEnvelope, never a confusing provider revert.
         //
         // There is no band-width corner: the provider has no construction-time band bound to
         // mirror. Saturated feeds and an upper interval deviation plus margin reaching 100%
@@ -108,7 +105,7 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
         if (
             classId == bytes32(0) || envelope.minMarginMin == 0 // the provider rejects minMargin 0
                 || envelope.minMarginMin > envelope.minMarginMax || envelope.stalenessMax > MAX_STALENESS
-                || envelope.stalenessMin > envelope.stalenessMax || envelope.spreadMultMax < BPS_BASE_U // must admit 1.0×
+                || envelope.stalenessMin > envelope.stalenessMax || envelope.spreadMultMax < BPS_BASE_U // must admit the 1.0× default
         ) revert BadEnvelope();
 
         envelopes[classId] = envelope;
@@ -124,11 +121,6 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
         );
     }
 
-    /// @notice Deletes the envelope of `classId`. Feeds still assigned to `classId` keep that
-    ///         assignment and do not fall back to DEFAULT_CLASS: createAnchoredProvider for them
-    ///         reverts EnvelopeNotFound(classId) until setFeedClass reassigns them (a zero classId
-    ///         there selects DEFAULT_CLASS). Already-deployed providers do not read envelopes and
-    ///         are unaffected.
     function removeEnvelope(bytes32 classId) external override onlyRole(ADMIN_ROLE) {
         if (!envelopes[classId].exists) revert EnvelopeNotFound(classId);
         delete envelopes[classId];
@@ -144,46 +136,22 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
 
     // ── Deploy (permissionless, envelope-bound) ───────────────────────
 
-    /// @notice Deploys an AnchoredPriceProvider owned by the caller, after checking the oracle against
-    ///         the allow-list and minMargin / maxRefStaleness / maxSpreadMult against the envelope of
-    ///         baseFeedId's class (DEFAULT_CLASS when the feed has none).
     /// @param oracle the reference oracle to anchor to; must be in the allow-list (addOracle), else
     ///        reverts OracleNotAllowed. baseFeedId is NOT validated against the oracle at creation
     ///        (the constructor never reads it): a feed with no data halts provider reads until its
     ///        first update lands — feed classes/envelopes are keyed on feedId independently of the
     ///        oracle.
-    /// @param baseFeedId the anchor feed (the synthetic numerator when quoteFeedId is set); its class
-    ///        selects the envelope.
-    /// @param mutableParams false → immutable variant: only the source can be swapped. true → the owner
-    ///        or an updater may also tune, through this factory and behind 60-second cooldowns,
-    ///        confidenceParam, the per-leg staleness limits (each <= maxRefStaleness) and the per-leg
-    ///        spread multipliers (each <= maxSpreadMult, and possibly below 1×, which tightens the band
-    ///        itself). Fixed either way: the oracle and feeds, the envelope-validated minMargin (the
-    ///        band's per-side margin floor) and ceilings maxRefStaleness and maxSpreadMult, and
-    ///        marginStep. The clamp keeps the final quote no tighter than the band as currently
-    ///        configured, so on a mutable provider the band can move inward: mutability is a pricing
-    ///        choice, not a free one.
+    /// @param mutableParams false → fully immutable variant (source swap only); true → the curator
+    ///        may tune confidenceParam through this factory. The band params are envelope-validated and
+    ///        immutable either way (the knobs never quote TIGHTER than the band — confidence is clipped to
+    ///        it, marginStep may only widen beyond it), so mutability is a free curator choice.
     /// @param marginStep fixed shaping bias for the customizable variant, applied to the step factors at
     ///        construction. NOT envelope-bound: regardless of its sign, the provider's load-bearing band
-    ///        clamp keeps the final quote no tighter than the reference band, so it cannot breach the
-    ///        envelope guarantee. (Construction still reverts if |marginStep| >= BPS_BASE.)
+    ///        clamp keeps the final quote no tighter than the audited band, so it cannot breach the
+    ///        audit-once guarantee. (Construction still reverts if |marginStep| >= BPS_BASE.)
     /// @param quoteFeedId optional second feed for synthetic ratio quoting (zero = single-feed). The
-    ///        envelope is keyed on `baseFeedId` (the provider's class); the quote feed contributes its mid,
-    ///        as the ratio's denominator, and its uncertainty, and is not validated for existence at
-    ///        construction (reads halt until it has data).
-    /// @param minMargin per-side margin added to the reference band (BPS_BASE_U scale, 1 bps = 1e14):
-    ///        the band's half-width floor; must lie within [minMarginMin, minMarginMax].
-    /// @param maxRefStaleness cap (seconds) on the per-leg staleness bounds; must lie within
-    ///        [stalenessMin, stalenessMax].
-    /// @param maxSpreadMult ceiling for the per-leg spread multipliers (BPS_BASE_U scale); must lie within
-    ///        [1e18, spreadMultMax].
-    /// @param baseToken the provider's token0; nonzero and distinct from quoteToken (checked by the
-    ///        provider constructor).
-    /// @param quoteToken the provider's token1.
-    /// @param init initial source, per-leg staleness bounds and per-leg multipliers, validated by the
-    ///        provider constructor against maxRefStaleness and maxSpreadMult (upper bounds only: each
-    ///        multiplier may be anywhere in [0, maxSpreadMult]).
-    /// @return provider the deployed provider's address.
+    ///        envelope is keyed on `baseFeedId` (the provider's class); the ref feed only contributes its
+    ///        uncertainty and is not validated for existence at construction (reads halt until it has data).
     function createAnchoredProvider(
         address oracle,
         bytes32 baseFeedId,
@@ -208,7 +176,7 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
         if (
             minMargin < env.minMarginMin || minMargin > env.minMarginMax || maxRefStaleness < env.stalenessMin
                 || maxRefStaleness > env.stalenessMax
-                // The multiplier ceiling: at least 1.0× (so a 1.0× multiplier is valid), at most the envelope's.
+                // The multiplier ceiling: at least 1.0× (so the default is valid), at most the envelope's.
                 || maxSpreadMult < BPS_BASE_U || maxSpreadMult > env.spreadMultMax
         ) revert ParamsOutOfEnvelope();
 
@@ -253,7 +221,7 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
 
     // ── Curator controls ──────────────────────────────────────────────
 
-    /// @notice Swap a provider's source (zero → reference mode). The only knob on an immutable provider — instant,
+    /// @notice Swap a provider's source (zero → reference mode). The curator's only knob — instant,
     ///         no timelock. The clamp bounds a source INWARD only (never tighter than the live band);
     ///         nothing bounds how far outward it may quote, so this is not a bounded action — vetting
     ///         the source is the operator's due diligence. See IAnchorSource.
@@ -280,9 +248,8 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
     }
 
     // ── Updater management ────────────────────────────────────────────
-    // Updaters may tune the knobs of customizable providers (confidence, spread multipliers and
-    // staleness bounds, via the batch setters below) but can NOT swap sources — setSource stays
-    // owner-only.
+    // Updaters may tune the quote-shaping knobs of customizable providers (batch setters below)
+    // but can NOT swap sources — setSource stays owner-only.
 
     function grantUpdater(address provider, address updater) external override onlyProviderOwner(provider) {
         require(_providers.contains(provider), ProviderNotTracked());
@@ -297,15 +264,8 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
     }
 
     // ── Batch knob setters (customizable providers; owner or updater) ──
-    // Atomic: any failing entry reverts the whole call. Each setter reverts with
-    // - LengthMismatch when the array lengths differ;
-    // - ProviderNotTracked for a provider this factory did not deploy;
-    // - NotProviderUpdater when the caller is neither the provider's owner nor its updater;
-    // and bubbles up the provider's own errors: ImmutableProvider (immutable variant),
-    // CooldownNotElapsed (that knob was set less than CONFIDENCE_COOLDOWN ago), and the knob's
-    // bound error — ConfidenceParamOutOfBounds (setConfidence), SpreadMultOutOfBounds
-    // (setSpreadMultipliers), StalenessOutOfBounds (setMaxStaleness). The provider's OnlyFactory
-    // check always passes, since this factory is the caller.
+    // Atomic: an immutable provider anywhere in the batch reverts the whole call with
+    // ImmutableProvider (as does any out-of-bounds value or an active confidence cooldown).
 
     function setConfidence(address[] calldata providers, uint256[] calldata values) external override {
         uint256 l = providers.length;
@@ -350,16 +310,13 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
 
     // ── Views ───────────────────────────────────────────────────────────
 
-    /// @notice Provenance predicate: this provider was deployed by this factory with minMargin,
-    ///         maxRefStaleness and maxSpreadMult inside their class envelope AT DEPLOY TIME. It is
-    ///         narrower than "safe to list": the envelope bounds only those 3 of the constructor's
-    ///         inputs. The per-leg spread multipliers have no lower bound: InitialConfig may set them
-    ///         anywhere in [0, maxSpreadMult], so even an immutable provider can be created with a
-    ///         sub-1× (down to 0×) multiplier, and on a mutable provider the owner or an updater can
-    ///         set them there later. Such a multiplier narrows the band below the oracle's own
-    ///         uncertainty, down to minMargin alone. The source-mode clamp bounds only tightness — a
-    ///         source can quote arbitrarily far outward and is the operator's to vet. Treat a `true`
-    ///         here as "worth diligence", not as a completed audit.
+    /// @notice Provenance predicate: this provider was deployed by this factory with parameters that
+    ///         were inside their class envelope AT DEPLOY TIME. Deliberately narrower than "safe to
+    ///         list": the envelope covers 4 of the constructor's inputs, and live per-leg spread
+    ///         multipliers may still be tightened below 1× by the provider owner or a delegated
+    ///         updater, and the source-mode clamp bounds only tightness — a source can quote
+    ///         arbitrarily far outward and is the operator's to vet. Treat a `true` here as "worth
+    ///         diligence", not as a completed audit.
     function isProvider(address provider) external view returns (bool) {
         return _providers.contains(provider);
     }
@@ -376,8 +333,7 @@ contract AnchoredProviderFactory is AccessControl, Multicall, IAnchoredProviderF
         return _providersByCreator[creator].length();
     }
 
-    /// @notice Paginated provider list filtered by current owner (the creator until ownership is
-    ///         transferred; the argument keeps its ABI name).
+    /// @notice Paginated provider list filtered by creator.
     function getProviders(address creator, uint256 offset, uint256 limit)
         external
         view
