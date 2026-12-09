@@ -110,6 +110,25 @@ with `STATICCALL` and must support that context.
 Compressed `PriceRead` only records calls through `price()` and does not authenticate
 the supplied pool address. Open getters and storage reads emit no such event.
 
+### Swap matching requires `PriceRead`
+
+Swaps on Ethereum are matched to the oracle reads that priced them through the
+`PriceRead(pool, feedId)` event. A price provider must read through the oracle's
+`price(feedId, pool)` function, passing the pool that called it, so that this event is
+emitted with the pool as `pool`. If a provider reads the price any other way, we cannot
+guarantee that its pool's swaps will be matched correctly on Ethereum.
+
+These reads emit no `PriceRead`, or emit it with an address other than the pool:
+
+- `getOracleData` / `getOracleDataBulk`, direct storage reads, and any read made with
+  `STATICCALL` (including an APP custom source). None of them emits an event.
+- `integratorPrice(feedId)`. It logs `msg.sender`, which is the integrator rather than the pool.
+  The Multiplier oracle reads its underlying oracle this way, so it appears as the reader
+  there. Its own `price()` then emits `PriceRead(pool, feedId)` for its wrapper feed, and that
+  is the event to match on.
+- `price(feedId, pool)` called with an address other than the swapping pool. The
+  Compressed oracle does not check `pool` and logs whatever it is given.
+
 ## Freshness and ordering
 
 A standard provider rejects a leg when `refTime == 0`, `refTime > block.timestamp`,
