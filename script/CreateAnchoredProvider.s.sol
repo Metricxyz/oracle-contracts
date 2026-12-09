@@ -9,9 +9,10 @@ import {IAnchoredProviderFactory} from "../contracts/interfaces/IAnchoredProvide
 ///         Permissionless: anyone can create a provider whose params lie inside the factory's
 ///         envelope for the base feed's class; the caller becomes the provider owner. The base feed
 ///         does not need data yet: creation succeeds without reading the oracle. Until the feed's
-///         first update lands, provider reads revert. With a PythOracle, ChainlinkOracle or
-///         MultiplierOracle reference (the oracles on the factory's allow-list) the oracle reverts
-///         `FeedNotFound` (on a MultiplierOracle, also while the feed id is not created there). The
+///         first update lands, provider reads revert. With a PythOracle, PythCompressedOracle,
+///         ChainlinkOracle or MultiplierOracle reference (the oracles on the factory's allow-list) the
+///         oracle reverts `FeedNotFound` (on a MultiplierOracle, also while the feed id is not created
+///         there). The
 ///         provider itself accepts any IOffchainOracle: a CompressedOracleV1 feed without data reads
 ///         as zeros, which the provider treats as stale and reverts `FeedStalled`.
 ///         See docs/anchored-price-provider-quickstart.md Step 2.

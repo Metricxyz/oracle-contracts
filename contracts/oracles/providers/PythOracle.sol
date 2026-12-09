@@ -7,14 +7,14 @@ import {LazerConsumer, PythLazerStructs} from "../utils/LazerConsumer.sol";
 import {IOffchainOracle} from "../../interfaces/IOffchainOracle.sol";
 
 /// @notice Registrationless Pyth Lazer oracle: there is no feed registry — any feed id
-///         carried in a Lazer-SIGNED payload is stored on push (the signature check —
-///         `pythLazer.verifyUpdate`, called by `LazerConsumer._verifyPayload` from
-///         `_verifyAndStore` — is the trust anchor; an id Lazer never signed cannot get in). A
-///         feed "exists" for readers once its first verified update lands — that is the only
-///         existence condition readers observe.
+///         carried in a Lazer-SIGNED payload is stored on push (the signature check in
+///         `LazerConsumer._verifyAndStore` is the trust anchor; an id Lazer never signed
+///         cannot get in). A feed "exists" for readers once its first verified update
+///         lands — that is the only existence condition readers observe.
 contract PythOracle is OracleBase, LazerConsumer {
     string public constant version = "1.1.0";
-    /// @notice Oracle family discriminator for off-chain introspection.
+    /// @notice Oracle family discriminator for off-chain introspection (matches the
+    ///         pusher/console `kind` vocabulary).
     string public constant kind = "pyth-lazer";
 
     constructor(address _owner, address _lazerAddress, uint256 maxTimeDrift, uint8[] memory expectedProperties)
@@ -47,8 +47,9 @@ contract PythOracle is OracleBase, LazerConsumer {
         // below. `feedsLength` comes from 2 attacker-chosen calldata bytes (up to 65535), and
         // `priceUpdateOffset = 2 + feedsLength * 4` is subtracted from `end` inside an unchecked
         // assembly block — an oversized value would underflow that subtraction to ~2^256, handing
-        // the parser a slice whose length invariant does not hold. Rejecting it here keeps that
-        // invariant and skips the oversized memory allocation.
+        // the parser a slice whose length invariant does not hold. That would fail closed downstream
+        // on the envelope magic check, but only by luck; reject it here instead, and skip the
+        // oversized memory allocation while we are at it.
         require(2 + feedsLength * 4 <= end, FeedsLengthMismatch(2 + feedsLength * 4, end));
 
         uint32[] memory updateFeedIds = new uint32[](feedsLength);

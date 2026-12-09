@@ -17,13 +17,12 @@ interface IOffchainOracle {
     ///                   too. APP rejects spread0 >= 65_534; the plain provider has a lower 5% cap.
     /// @param spread1    ⚠️ NOT uniform across oracle families, and no in-repo provider reads it.
     ///                   `CompressedOracleV1` returns a second, independently decoded spread (the
-    ///                   slot packs two codebook indices per feed), and 65_535 on the 0xFF/0xFF
-    ///                   stall marker, like `spread0`. `ChainlinkOracle` and the Pyth Lazer path
-    ///                   always store `0xFFFF` here, which carries no data and is bit-identical to the
-    ///                   stall sentinel. An integrator reading `spread1` must therefore branch on the
-    ///                   oracle's `kind`: on the Pyth and Chainlink lanes it reads as a permanent
-    ///                   stall, or as 6.5535% of phantom uncertainty if taken as a spread. Prefer
-    ///                   `spread0`.
+    ///                   slot packs two codebook indices per feed). `ChainlinkOracle` and the Pyth
+    ///                   Lazer path hardcode `0xFFFF` here to mean "unused" — which is bit-identical
+    ///                   to the stall sentinel. An integrator reading `spread1` through
+    ///                   `integratorPrice` must therefore branch on the oracle's `kind`, or it will
+    ///                   read a permanent stall on two of the three lanes and 6.5535% of phantom
+    ///                   uncertainty on the third. Prefer `spread0`.
     /// @param timestampMs Observation time in milliseconds; `price()` returns it in SECONDS.
     struct OracleData {
         uint64 price;
@@ -43,28 +42,21 @@ interface IOffchainOracle {
     event PendingStateGuardDeleted(bytes32 indexed feedId);
     event StateGuardDeleted(bytes32 indexed feedId);
 
-    /// @notice Emitted once per feed whose stored entry an accepted update replaces with a strictly
-    ///         newer timestamp (the price itself may be unchanged). A monotonic-rejected
-    ///         (older-or-equal) push writes nothing and emits nothing. PythOracle and ChainlinkOracle
-    ///         emit it per stored feed. CompressedOracleV1 emits it per position of an accepted slot
-    ///         write, except never-set (all-zero) and 0xff/0xff stall positions, which the write stores
-    ///         without an event, including a stall that deactivates a previously live feed. This is the
+    /// @notice Emitted once per feed whose stored price is ACTUALLY advanced by an accepted update. A
+    ///         monotonic-rejected (older-or-equal) push writes nothing and emits nothing. This is the
     ///         quote-side key of the off-chain builder's (oracle, feed) join: FeedUpdated(feedId)
     ///         sequences the maker update ahead of a matching PriceRead(pool, feedId) on the same
     ///         oracle. Only feedId is load-bearing for the join, so the event carries nothing else —
-    ///         a consumer that wants the maker's quote reads it via the price path. MultiplierOracle
-    ///         stores no prices and does not emit it.
+    ///         a consumer that wants the maker's quote reads it via the price path. Emitted by every
+    ///         oracle family on write.
     event FeedUpdated(bytes32 indexed feedId);
 
-    /// @notice Emitted by the Pyth Lazer path (PythOracle) when a single feed inside a multi-feed push
-    ///         is skipped because its timestamp is further ahead of block time than the oracle's drift
-    ///         tolerance. The rest of the batch still stores: a signed packet cannot be repackaged by
-    ///         the relayer, so one publisher with a fast clock must not be able to halt fresh updates
-    ///         for every feed it shares a packet with. Emitted instead of reverting, so the skip stays
-    ///         observable — a push that silently writes nothing is indistinguishable from a successful
-    ///         one. ChainlinkOracle and CompressedOracleV1 do not skip: a beyond-drift timestamp
-    ///         reverts the whole call with FutureTimestamp, including every other report or slot word
-    ///         in it.
+    /// @notice Emitted when a single feed inside a multi-feed push is skipped because its timestamp
+    ///         is further ahead of block time than the oracle's drift tolerance. The rest of the
+    ///         batch still stores: a signed packet cannot be repackaged by the relayer, so one
+    ///         publisher with a fast clock must not be able to halt fresh updates for every feed it
+    ///         shares a packet with. Emitted instead of reverting, so the skip stays observable —
+    ///         a push that silently writes nothing is indistinguishable from a successful one.
     event FeedSkippedFutureTimestamp(bytes32 indexed feedId);
 
     // Read-access control

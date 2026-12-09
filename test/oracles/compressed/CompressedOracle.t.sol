@@ -102,7 +102,7 @@ contract CompressedOracleTest is Test {
         assertEq(dataB.price, U64x32.decode(uint32(rawB >> 16)), "word B price mismatch");
     }
 
-    /// @notice A push whose first slot word's leading 4 bytes (the pos-0 price) equal a
+    /// @notice Regression: a push whose first slot word's leading 4 bytes (the pos-0 price) equal a
     ///         real function selector must still hit the fallback and STORE — not dispatch to that
     ///         function. Without the leading zero byte, `kind()` (0x04baa00b, zero-arg) would execute
     ///         and the push would silently no-op (and `revokePusher()` would self-revoke a delegation).
@@ -230,7 +230,7 @@ contract CompressedOracleTest is Test {
     }
 
     function testFutureTimestampReverts() public {
-        // MAX_TIME_DRIFT = 0: a timestamp whose whole second is past block.timestamp reverts
+        // MAX_TIME_DRIFT = 0: any timestamp past block.timestamp reverts
         uint56 tsMs = uint56((block.timestamp + 1) * 1000);
         bytes memory payload = _wordAt(0, 0, _packRaw(1_000_000, 3, 3), tsMs);
 
@@ -311,7 +311,7 @@ contract CompressedOracleTest is Test {
         uint256 first = _slotValue(11, 0, _packRaw(1_500_000, 4, 2), tsMs);
         assertTrue(oracle.updateBySignature(creator, first, _signSlotValue(CREATOR_KEY, creator, first)));
 
-        // same timestamp: returns false, keeps the stored state
+        // same timestamp: returns false, keeps old state
         uint256 second = _slotValue(11, 1, _packRaw(2_500_000, 5, 5), tsMs);
         bool updated = oracle.updateBySignature(creator, second, _signSlotValue(CREATOR_KEY, creator, second));
         assertFalse(updated, "non-newer update should return false");
@@ -666,8 +666,8 @@ contract CompressedOracleTest is Test {
 
     /// @notice `price()` is the compressed lane's half of the off-chain builder's join: FeedUpdated
     ///         sequences the maker write, PriceRead(pool, feedId) the matching read. Exactly ONE per
-    ///         call: `price()` emits once and reads through the view `_price` → `getOracleData` path,
-    ///         which emits nothing (see testViewReadsEmitNothing).
+    ///         call — `price()` reads through the internal `_price`, so adding an emit to
+    ///         `getOracleData` later would silently double it and this pins that.
     function testPriceEmitsPriceReadExactlyOnce() public {
         bytes32 feedId = _seedFeed();
         address pool = makeAddr("pool");
@@ -684,8 +684,9 @@ contract CompressedOracleTest is Test {
 
     /// @notice The oracle logs `pool` AS PASSED. It is permissionless — there is no `inSwap()`
     ///         binding the way the providers oracle has — so the address is the caller's CLAIM, and a
-    ///         direct caller can name any pool it likes. A consumer must not treat this event as proof
-    ///         that a given pool read the feed; this test pins that boundary.
+    ///         direct caller can name any pool it likes. Pinned deliberately: a consumer treating this
+    ///         event as proof that a given pool read the feed would be wrong, and that has to be a
+    ///         decision on record rather than an accident.
     function testPriceReadLogsPoolAsClaimedByAnyCaller() public {
         bytes32 feedId = _seedFeed();
         address notReallyAPool = makeAddr("someoneElsesPool");
@@ -699,8 +700,8 @@ contract CompressedOracleTest is Test {
     }
 
     /// @notice The view read paths stay silent, so the event covers `price()` and not "every read".
-    ///         This contract is open (it inherits Extsload), so a complete read log is not
-    ///         achievable; this test pins the boundary.
+    ///         This contract is deliberately open (it inherits Extsload), so a complete read log is
+    ///         not achievable anyway — pinning the boundary keeps it an explicit choice.
     function testViewReadsEmitNothing() public {
         bytes32 feedId = _seedFeed();
         bytes32[] memory ids = new bytes32[](1);

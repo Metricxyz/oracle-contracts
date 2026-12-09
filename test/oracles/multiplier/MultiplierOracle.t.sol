@@ -17,7 +17,7 @@ import {TestOracle} from "../../utils/TestOracle.sol";
 import {MockPoolFactory} from "../../mocks/MockPoolFactory.sol";
 import {MockPool} from "../../mocks/MockPool.sol";
 
-/// @notice Coinbase B20 Asset without the ERC-8056 schedule getters: `multiplier()` only. Etched at a
+/// @notice Coinbase B20 Asset as live on Beryl: `multiplier()` only, no ERC-8056 names yet. Etched at a
 ///         real B20 Asset address, so its storage starts empty until set.
 contract MockB20Asset {
     uint256 public multiplier;
@@ -56,8 +56,8 @@ contract MockStockToken {
     }
 }
 
-/// @notice A token with an ERC-8056 schedule, as Robinhood Stock Tokens and B20 Assets have:
-///         `uiMultiplier()` / `multiplier()` switch to the announced value by themselves at
+/// @notice A token with an ERC-8056 schedule, as Robinhood Stock Tokens and (since Cobalt) B20 Assets
+///         have: `uiMultiplier()` / `multiplier()` switch to the announced value by themselves at
 ///         `effectiveAt`, as the live tokens do. Storage starts empty when etched, hence `setCurrent`.
 contract MockScheduledStockToken {
     uint256 public current = 1e18;
@@ -85,57 +85,6 @@ contract MockScheduledStockToken {
     /// @dev The B20 name of the same value; Coinbase's OracleRegistry reads this one.
     function multiplier() external view returns (uint256) {
         return uiMultiplier();
-    }
-}
-
-/// @notice A token whose schedule getters can each answer validly, with nothing, with 16 bytes, with
-///         64 bytes, or with a revert, as a non-reverting fallback, a precompile or a broken token might.
-contract MockOddScheduleToken {
-    uint8 public constant VALID = 0;
-    uint8 public constant EMPTY = 1;
-    uint8 public constant SHORT = 2;
-    uint8 public constant LONG = 3;
-    uint8 public constant REVERTS = 4;
-
-    uint8 public atMode;
-    uint8 public nextMode;
-    uint256 public at;
-
-    function set(uint8 atMode_, uint8 nextMode_, uint256 at_) external {
-        (atMode, nextMode, at) = (atMode_, nextMode_, at_);
-    }
-
-    function uiMultiplier() external pure returns (uint256) {
-        return 1e18;
-    }
-
-    function multiplier() external pure returns (uint256) {
-        return 1e18;
-    }
-
-    function oraclePaused() external pure returns (bool) {
-        return false;
-    }
-
-    function effectiveAt() external view returns (uint256) {
-        _answer(atMode, at);
-    }
-
-    function newUIMultiplier() external view returns (uint256) {
-        _answer(nextMode, 1.02e18);
-    }
-
-    function _answer(uint8 mode, uint256 value) internal pure {
-        assembly {
-            mstore(0, value)
-            mstore(0x20, value)
-            switch mode
-            case 1 { return(0, 0) }
-            case 2 { return(0, 16) }
-            case 3 { return(0, 64) }
-            case 4 { revert(0, 32) }
-            default { return(0, 32) }
-        }
     }
 }
 
@@ -530,7 +479,7 @@ contract MultiplierOracleTest is Test {
         _assertStalled(oracle.createFeed(AAPL, 0xb200000000000000000000000000000000000001, cbParams));
     }
 
-    // ── scheduled multiplier (ERC-8056: Robinhood and B20) ──
+    // ── scheduled changes (ERC-8056: Robinhood, and B20 since Cobalt) ────
 
     /// @dev A B20-shaped address (top 11 bytes 0xb2 + ten zero bytes) for the Coinbase schedule mock.
     address private constant SCHEDULED_B20 = 0xB2000000000000000000005C4ed01E5c4ED01E5C;
@@ -550,204 +499,70 @@ contract MultiplierOracleTest is Test {
     }
 
     /// @dev The issuer's pause flag: on the token for Robinhood, in the registry for Coinbase.
-    function _pauseScheduled(Issuer i, MockScheduledStockToken token) internal {
-        if (i == Issuer.Robinhood) token.setOraclePaused(true);
-        else cbRegistry.setOraclePaused(address(token), true);
+    function _setScheduledPaused(Issuer i, MockScheduledStockToken token, bool p) internal {
+        if (i == Issuer.Robinhood) token.setOraclePaused(p);
+        else cbRegistry.setOraclePaused(address(token), p);
     }
 
-    /// A pending dividend-sized change is priced at the announced multiplier at once, so there is no
-    /// step left at `effectiveAt` (the live AAPL reinvestment on Robinhood: +5.66 bp).
-    function _pendingDividendIsAppliedAtOnce(Issuer i) internal {
+    /// @dev Moves to `t` with a fresh share print.
+    function _at(uint256 t, uint64 p) internal {
+        vm.warp(t);
+        underlying.setData(AAPL, p, SPREAD, 0, t);
+    }
+
+    /// The adapter reads no schedule: a pending change does not pause, the current multiplier holds
+    /// until the token switches, and the switch is priced at once, against whatever the share price is
+    /// then. Without the issuer's flag nothing covers a share price that has not repriced yet.
+    function _scheduledSwitchIsPricedAtOnce(Issuer i) internal {
         (MockScheduledStockToken token, bytes32 feed) = _scheduledFeed(i);
-        _print(250e8);
+        uint256 at = vm.getBlockTimestamp() + 1 days;
+        token.schedule(4e18, at);
+
+        _at(at - 1, 250e8);
+        _assertQuotes(feed, 250e8); // current multiplier, no pause ahead of the switch
+        _at(at, 250e8);
+        _assertQuotes(feed, 1000e8); // switched, the share not yet repriced: passed through as is
+        _at(at + 1 hours, 62.5e8);
+        _assertQuotes(feed, 250e8); // 62.5 x 4
+    }
+
+    /// The issuer's flag is what covers a scheduled change: set across the switch, the feed stalls
+    /// throughout, and it quotes on the new multiplier as soon as the flag clears.
+    function _issuerFlagCoversTheSwitch(Issuer i) internal {
+        (MockScheduledStockToken token, bytes32 feed) = _scheduledFeed(i);
+        uint256 at = vm.getBlockTimestamp() + 1 days;
+        token.schedule(4e18, at);
+
+        _at(at - 10 minutes, 250e8);
+        _setScheduledPaused(i, token, true);
+        _assertStalled(feed);
+        _at(at, 250e8);
+        _assertStalled(feed);
+        _at(at + 30 minutes, 62.5e8);
+        _assertStalled(feed);
+        _setScheduledPaused(i, token, false);
         _assertQuotes(feed, 250e8);
-
-        uint256 at = vm.getBlockTimestamp() + 1 hours;
-        token.schedule(1.000566e18, at);
-        _assertQuotes(feed, 250.1415e8); // announced value, before effectiveAt
-
-        vm.warp(at + 1);
-        underlying.setData(AAPL, 250e8, SPREAD, 0, vm.getBlockTimestamp());
-        _assertQuotes(feed, 250.1415e8); // no step when it takes effect
     }
 
-    /// A pending split stalls the feed until it takes effect; from there on the issuer's flag guards.
-    function _pendingSplitStallsUntilEffective(Issuer i) internal {
-        (MockScheduledStockToken token, bytes32 feed) = _scheduledFeed(i);
-        _print(250e8);
-        uint256 at = vm.getBlockTimestamp() + 1 hours;
-        token.schedule(4e18, at); // 4:1 split
-        _assertStalled(feed);
-
-        vm.warp(at + 1);
-        underlying.setData(AAPL, 62.5e8, SPREAD, 0, vm.getBlockTimestamp());
-        _assertQuotes(feed, 250e8); // 62.5 x 4: continuous once the share has split too
+    function test_ScheduledSwitchIsPricedAtOnce_Coinbase() public {
+        _scheduledSwitchIsPricedAtOnce(Issuer.Coinbase);
     }
 
-    /// The small/large boundary sits at exactly SMALL_CHANGE_BPS (10%) of the current multiplier.
-    function _scheduleBoundaryIsTenPercent(Issuer i) internal {
-        (MockScheduledStockToken token, bytes32 feed) = _scheduledFeed(i);
-        _print(100e8);
-        uint256 at = vm.getBlockTimestamp() + 1 hours;
-
-        token.schedule(1.1e18, at);
-        _assertQuotes(feed, 110e8); // exactly 10%: applied
-        token.schedule(1.1e18 + 1, at);
-        _assertStalled(feed); // just over: stalls
-        token.schedule(0.9e18, at);
-        _assertQuotes(feed, 90e8); // a 10% decrease is applied too
+    function test_ScheduledSwitchIsPricedAtOnce_Robinhood() public {
+        _scheduledSwitchIsPricedAtOnce(Issuer.Robinhood);
     }
 
-    /// A schedule that has already taken effect is not pending: the token's own multiplier applies.
-    function _elapsedScheduleIsNotPending(Issuer i) internal {
-        (MockScheduledStockToken token, bytes32 feed) = _scheduledFeed(i);
-        _print(100e8);
-        token.schedule(3e18, vm.getBlockTimestamp()); // effective now
-        _assertQuotes(feed, 300e8);
+    function test_IssuerFlagCoversTheSwitch_Coinbase() public {
+        _issuerFlagCoversTheSwitch(Issuer.Coinbase);
     }
 
-    /// The issuer's flag still stalls the feed while a small change is pending.
-    function _pauseFlagStillAppliesWithAPendingChange(Issuer i) internal {
-        (MockScheduledStockToken token, bytes32 feed) = _scheduledFeed(i);
-        _print(100e8);
-        token.schedule(1.0005e18, vm.getBlockTimestamp() + 1 hours);
-        _pauseScheduled(i, token);
-        _assertStalled(feed);
+    function test_IssuerFlagCoversTheSwitch_Robinhood() public {
+        _issuerFlagCoversTheSwitch(Issuer.Robinhood);
     }
 
-    /// For every issuer, a pending change is acted on whatever its lead time: a small one
-    /// announced ten days ahead is priced at once, and a split announced ten days ahead pauses at once,
-    /// including after the market has split the share and before the multiplier follows.
-    function _anyLeadTimeIsActedOn(Issuer i) internal {
-        (MockScheduledStockToken token, bytes32 feed) = _scheduledFeed(i);
-        _print(100e8);
-        uint256 at = vm.getBlockTimestamp() + 10 days;
-
-        token.schedule(1.02e18, at); // small, ten days ahead
-        _assertQuotes(feed, 102e8);
-
-        token.schedule(4e18, at); // 4:1 split, ten days ahead
-        _assertStalled(feed);
-        vm.warp(vm.getBlockTimestamp() + 2 days);
-        underlying.setData(AAPL, 25e8, SPREAD, 0, vm.getBlockTimestamp()); // the share split first
-        _assertStalled(feed); // 25 x 1 would underprice the token 4x: still paused
-
-        vm.warp(at + 1);
-        underlying.setData(AAPL, 25e8, SPREAD, 0, vm.getBlockTimestamp());
-        _assertQuotes(feed, 100e8); // 25 x 4 once the multiplier follows
-    }
-
-    /// Each schedule getter answering anything but a single 32-byte word (nothing, 16 or 64 bytes, a
-    /// revert) reads as "no schedule": the issuer's current answer is used, and nothing reverts.
-    function _oddScheduleAnswersReadAsAbsent(Issuer i) internal {
-        address token;
-        bytes32 feed;
-        if (i == Issuer.Robinhood) {
-            token = address(new MockOddScheduleToken());
-            feed = oracle.createFeed(AAPL, token, rhParams);
-        } else {
-            token = SCHEDULED_B20;
-            vm.etch(token, address(new MockOddScheduleToken()).code);
-            feed = oracle.createFeed(AAPL, token, cbParams);
-        }
-        MockOddScheduleToken odd = MockOddScheduleToken(token);
-        _print(100e8);
-        uint256 at = vm.getBlockTimestamp() + 1 hours;
-
-        odd.set(0, 0, at);
-        _assertQuotes(feed, 102e8); // both valid: the +2% change is applied
-        for (uint8 mode = 1; mode <= 4; ++mode) {
-            odd.set(mode, 0, at); // effectiveAt() malformed
-            _assertQuotes(feed, 100e8);
-            odd.set(0, mode, at); // newUIMultiplier() malformed
-            _assertQuotes(feed, 100e8);
-        }
-    }
-
-    /// A huge announced multiplier is a large change: the adapter answers paused, without overflowing.
-    function _hugeAnnouncedMultiplierPauses(Issuer i) internal {
-        (MockScheduledStockToken token,) = _scheduledFeed(i);
-        token.schedule(type(uint256).max, vm.getBlockTimestamp() + 1 hours);
-        (uint256 m, bool paused) =
-            (i == Issuer.Robinhood ? IOracleParams(rhParams) : IOracleParams(cbParams)).getOracleParams(address(token));
-        assertEq(m, 1e18);
-        assertTrue(paused);
-    }
-
-    function test_AnyLeadTimeIsActedOn_Coinbase() public {
-        _anyLeadTimeIsActedOn(Issuer.Coinbase);
-    }
-
-    function test_AnyLeadTimeIsActedOn_Robinhood() public {
-        _anyLeadTimeIsActedOn(Issuer.Robinhood);
-    }
-
-    function test_OddScheduleAnswersReadAsAbsent_Coinbase() public {
-        _oddScheduleAnswersReadAsAbsent(Issuer.Coinbase);
-    }
-
-    function test_OddScheduleAnswersReadAsAbsent_Robinhood() public {
-        _oddScheduleAnswersReadAsAbsent(Issuer.Robinhood);
-    }
-
-    function test_HugeAnnouncedMultiplierPauses_Coinbase() public {
-        _hugeAnnouncedMultiplierPauses(Issuer.Coinbase);
-    }
-
-    function test_HugeAnnouncedMultiplierPauses_Robinhood() public {
-        _hugeAnnouncedMultiplierPauses(Issuer.Robinhood);
-    }
-
-    function test_AdaptersReportVersion120() public view {
-        assertEq(cbParams.version(), "1.2.0");
-        assertEq(rhParams.version(), "1.2.0");
-    }
-
-    function test_PendingDividendIsAppliedAtOnce_Coinbase() public {
-        _pendingDividendIsAppliedAtOnce(Issuer.Coinbase);
-    }
-
-    function test_PendingDividendIsAppliedAtOnce_Robinhood() public {
-        _pendingDividendIsAppliedAtOnce(Issuer.Robinhood);
-    }
-
-    function test_PendingSplitStallsUntilEffective_Coinbase() public {
-        _pendingSplitStallsUntilEffective(Issuer.Coinbase);
-    }
-
-    function test_PendingSplitStallsUntilEffective_Robinhood() public {
-        _pendingSplitStallsUntilEffective(Issuer.Robinhood);
-    }
-
-    function test_ScheduleBoundaryIsTenPercent_Coinbase() public {
-        _scheduleBoundaryIsTenPercent(Issuer.Coinbase);
-    }
-
-    function test_ScheduleBoundaryIsTenPercent_Robinhood() public {
-        _scheduleBoundaryIsTenPercent(Issuer.Robinhood);
-    }
-
-    function test_ElapsedScheduleIsNotPending_Coinbase() public {
-        _elapsedScheduleIsNotPending(Issuer.Coinbase);
-    }
-
-    function test_ElapsedScheduleIsNotPending_Robinhood() public {
-        _elapsedScheduleIsNotPending(Issuer.Robinhood);
-    }
-
-    function test_PauseFlagStillAppliesWithAPendingChange_Coinbase() public {
-        _pauseFlagStillAppliesWithAPendingChange(Issuer.Coinbase);
-    }
-
-    function test_PauseFlagStillAppliesWithAPendingChange_Robinhood() public {
-        _pauseFlagStillAppliesWithAPendingChange(Issuer.Robinhood);
-    }
-
-    /// A B20 Asset without schedule getters: the registry's answer is used as is.
-    function test_B20WithoutScheduleGettersUsesRegistryAnswer() public {
-        _print(100e8);
-        cbToken.setMultiplier(1.5e18);
-        _assertQuotes(cbFeed, 150e8); // MockB20Asset has no newUIMultiplier()/effectiveAt()
+    function test_AdaptersReportVersion200() public view {
+        assertEq(cbParams.version(), "2.0.0");
+        assertEq(rhParams.version(), "2.0.0");
     }
 
     /// @dev Reads `feed` through a budgeted off-chain call and requires a stall, not a revert.
@@ -760,9 +575,9 @@ contract MultiplierOracleTest is Test {
         assertEq(spread, STALL, "stall sentinel");
     }
 
-    /// A token behind the Robinhood adapter reverting with a large payload stalls the read at every
-    /// size: the output copy is capped at 64 bytes. The sizes cover the ranges where copying the whole
-    /// payload would exhaust the budget (1M: about 380-460 KB; 3M: about 690-840 KB).
+    /// A token behind the Robinhood adapter reverting with a large payload used to run the read out of
+    /// gas (1M budget: payloads of about 380-460 KB; 3M: about 690-840 KB). With the output copy capped
+    /// at 64 bytes it stalls at every size.
     function test_LargeRevertPayloadStalls() public {
         _print(200e8);
         MockRevertBombToken bomb = new MockRevertBombToken();

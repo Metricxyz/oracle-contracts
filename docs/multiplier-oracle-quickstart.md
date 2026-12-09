@@ -1,11 +1,11 @@
 # Multiplier Oracle — integrator quickstart
 
 Price a pool in a tokenized stock whose redemption ratio is an on-chain **multiplier** (Coinbase B20
-Assets on Base, Robinhood Stock Tokens on Robinhood Chain, or any other ERC-8056 "Scaled UI Amount"
-token with an adapter). The `MultiplierOracle` returns `share price × multiplier`: the price of the
-token as it trades, not of the share behind it. A multiplier change is applied when the issuer
-applies it; an announced change of at most 10% is applied at announcement, and a larger one stalls
-the feed until it takes effect. Full reference: [`multiplier-oracle.md`](./multiplier-oracle.md).
+Assets on Base, Robinhood Stock Tokens on Robinhood Chain, Binance bStocks on BNB Smart Chain, or any
+other ERC-8056 "Scaled UI Amount" token with an adapter). The `MultiplierOracle` returns
+`share price × multiplier`: the price of the token as it trades, not of the share behind it. A
+multiplier change is priced as soon as the token reports it. Full reference:
+[`multiplier-oracle.md`](./multiplier-oracle.md).
 
 **Why not price the token off a share feed directly:** the multiplier is the number of shares one
 token redeems for. A reinvested dividend nudges it up and an N:1 split multiplies it by N, while raw
@@ -13,8 +13,7 @@ ERC-20 balances never change. A pool priced off the share feed drifts below fair
 dividend and is off by N× after a split.
 
 Export the oracle, adapter, `PythOracle` and factory addresses from the
-[deployment record](DEPLOYMENTS.md#multiplier-lane-base-and-robinhood); the lane exists on base and
-robinhood only.
+[deployment record](DEPLOYMENTS.md#multiplier-lane-base-robinhood-and-bsc); the lane exists on base, robinhood and bsc only.
 
 ```bash
 # ── addresses — from DEPLOYMENTS.md ──
@@ -33,8 +32,15 @@ export USDC=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913
 # : "${ADAPTER:?Set RobinhoodStockTokenParams from DEPLOYMENTS.md}"
 # export TOKEN=0xaF3D76f1834A1d425780943C99Ea8A608f8a93f9                      # AAPL
 # : "${USDC:?Set the pool's quote token}"
-# check that a USDC/USD feed has data on the chain (Step 0) before building a synthetic provider;
-# without one, build a single-leg token/USD provider (no QUOTE_FEED_ID)
+
+# bsc (Binance bStocks) — instead of the base block
+# export RPC=bsc
+# : "${ADAPTER:?Set BStockParams from DEPLOYMENTS.md}"
+# : "${TOKEN:?Set the bStock}"
+# : "${USDC:?Set the pool's quote token}"
+
+# robinhood and bsc: check that a USD feed for the quote token has data on the chain (Step 0) before
+# building a synthetic provider; without one, build a single-leg token/USD provider (no QUOTE_FEED_ID)
 
 export ZERO=0x0000000000000000000000000000000000000000
 # the SHARE's Pyth Lazer id as bytes32 — the Equity.Index.*/USD feeds, which are the ones the relayer
@@ -48,8 +54,8 @@ export SHARE=$(cast to-uint256 3191)
 Canonical token addresses come from the issuers: Coinbase's tokenized-stocks page for Base,
 Robinhood's Token Contracts page or `https://api.robinhood.com/rhj/assets` for Robinhood Chain. Use
 the adapter of the token's own family: the B20 adapter refuses non-B20 addresses, and a token
-without the Robinhood adapter's getters stalls; a token that answers another family's getters is
-not detected.
+without the Robinhood or bStock adapter's getters stalls; a token that answers another family's
+getters is not detected.
 
 ## Step 0 — check the prerequisites (read-only)
 
@@ -209,7 +215,7 @@ therefore needs no registration.
 **Stall:** `mid = 0` with `spread = 65535`. The provider reverts and the pool cannot swap. A stock
 feed stalls when any of these hold:
 
-- the issuer has its pause flag set;
+- the issuer has its pause flag set (on bStocks: the token is halted on its pause manager);
 - the share price is 0, stalled, saturated, or outside its price guard on the underlying oracle;
 - the adapter is not on the allow-list;
 - the adapter cannot answer (wrong token family, missing getter);
@@ -221,7 +227,7 @@ Quoting resumes by itself when the cause clears.
 
 Nothing is required from you. The issuer's procedure is:
 
-1. Set its pause flag. Your pool halts.
+1. Set its pause flag (on bStocks, halt the token on its pause manager). Your pool halts.
 2. Update the multiplier.
 3. Wait until the market prices the share consistently with it. If the share feed carries a price
    guard on the underlying oracle, the guard's owner retunes it here: a guard sized before a split
@@ -233,19 +239,20 @@ Raw token balances, including the pool's reserves, do not change at any point. T
 - B20: `getOracleParams(token)` on the adapter, or on Coinbase's OracleRegistry
   `0x3f3E8cf41cdd3b1D118c16471aB0113DfDDd5CaD`;
 - Robinhood: `uiMultiplier()` and `oraclePaused()` on the token;
-- either family: a change announced in `newUIMultiplier()` / `effectiveAt()` on the token. While one
-  is pending, whatever its lead time, the feed prices a dividend-sized change (at most 10%) at once
-  and stalls on a larger one until it takes effect.
+- bStocks: `uiMultiplier()` on the token, and `isTokenPaused(token)` / `allTokensPaused()` on its
+  `pauseManager()`;
+- every family: a change scheduled in `newUIMultiplier()` / `effectiveAt()` on the token. The
+  multiplier switches by itself at the effective time, and the feed prices the switch from the moment
+  the token reports it.
 
 ## What you are trusting
 
-- **The issuer, outright.** The oracle applies whatever multiplier the issuer publishes. Around a
-  corporate action the guards are the issuer's pause flag and, for a change the issuer announces,
-  the adapter's schedule handling. Robinhood documents `oraclePaused()` as
+- **The issuer, outright.** The oracle applies whatever multiplier the issuer publishes, and the
+  issuer's pause flag is the only guard around a corporate action. Robinhood documents `oraclePaused()` as
   advisory. An issuer key compromise (unbacked mints, a forged multiplier) is outside the oracle's
   reach.
-- **The issuer's timing.** A change applied without the pause flag and without an announcement has
-  no guard, at any hour. The share feeds never stop, so a multiplier that moves before the share price, or lags it, is
+- **The issuer's timing.** A change applied without the pause flag, scheduled or not, has no guard,
+  at any hour. The share feeds never stop, so a multiplier that moves before the share price, or lags it, is
   mispriced by the full ratio on a fresh feed, with no staleness halt. Lagging looks like this: on an
   N:1 split the share reprices to 1/N while the multiplier is still the old one, so the token quotes at
   1/N of its value.

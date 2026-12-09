@@ -28,14 +28,16 @@ import {IOffchainOracle} from "../../interfaces/IOffchainOracle.sol";
 /// Property config is encoded once in the constructor into three immutables:
 ///   - `PROP_CONFIG`          – 4-bit size per property ID (0 = disallowed)
 ///   - `EXPECTED_MASK`        – bitmask of expected property IDs
-///   - `EXPECTED_PROPS_COUNT` – length of the configured property list (its popcount when the IDs are distinct)
+///   - `EXPECTED_PROPS_COUNT` – popcount of EXPECTED_MASK
 contract LazerConsumer {
     using SafeCast for *;
 
     PythLazer immutable pythLazer;
 
-    // A fixed verification fee paid from the contract balance: the price-update path reads no
-    // fee. If Pyth's on-chain verification_fee exceeds this constant, pushes revert.
+    // Intentional trade-off: a fixed verification fee paid from the contract balance keeps the
+    // price-update path cheap and simple. If Pyth ever raises its on-chain verification_fee above
+    // this, pushes revert until the constant is bumped (redeploy) — accepted to avoid a per-update
+    // fee read on the hot update path.
     uint256 private constant PYTH_VERIFICATION_FEE = 1 wei;
     uint256 private immutable MAX_TIME_DRIFT;
 
@@ -87,8 +89,7 @@ contract LazerConsumer {
     /// @dev Bitmask where bit `i` is set if property ID `i` is expected in every feed.
     uint256 private immutable EXPECTED_MASK;
 
-    /// @dev Number of expected properties: the configured list's length (the popcount of
-    ///      EXPECTED_MASK when the IDs are distinct).
+    /// @dev Number of expected properties (popcount of EXPECTED_MASK).
     /// Used for early `numProps` validation before parsing individual properties.
     uint256 private immutable EXPECTED_PROPS_COUNT;
 
@@ -105,10 +106,6 @@ contract LazerConsumer {
     ///        All feeds must carry all listed properties. Property 12 (FeedUpdateTimestamp)
     ///        is mandatory — it is the only freshness source for parsed prices.
     ///        Variable-length properties 6, 7 and 8 are not supported and will revert.
-    ///        Duplicate IDs are not rejected: EXPECTED_PROPS_COUNT is the list length while
-    ///        EXPECTED_MASK counts each ID once, so with a duplicate a payload carrying each
-    ///        property once has numProps != EXPECTED_PROPS_COUNT and every such push reverts
-    ///        UnexpectedPropsCount.
     constructor(address pythLazerAddress, uint256 maxTimeDrift, uint8[] memory expectedProperties) {
         pythLazer = PythLazer(pythLazerAddress);
         MAX_TIME_DRIFT = maxTimeDrift;
@@ -150,8 +147,9 @@ contract LazerConsumer {
                 uint256 tsMs = (v >> 64) & X48;
                 // Skip without touching storage (the rest of the batch still proceeds) when the feed
                 // has no FeedUpdateTimestamp (tsMs == 0 — nothing to anchor freshness to) OR its price
-                // is invalid/non-positive (marker bit clear). Skipping leaves the last good value and
-                // its timestamp intact for consumers.
+                // is invalid/non-positive (marker bit clear). Skipping — rather than writing a
+                // zero-price/off-hours marker while bumping the timestamp — leaves the last good value
+                // intact for consumers instead of overwriting it and blocking recovery.
                 if (tsMs == 0 || (v & 1) == 0) continue;
 
                 (uint64 normPrice, uint256 spreadU, bytes32 feedId) = _normalize(v);
@@ -161,12 +159,10 @@ contract LazerConsumer {
                 if (normPrice == 0) continue;
 
                 TimeMs ts = toTimeMs(tsMs);
-                // Skip a beyond-drift future timestamp instead of reverting the whole packet. The
-                // other data anomalies in this loop `continue` (a normalization revert — a raw
-                // exponent outside [-65, 49], i.e. expo + 8 outside [-57, 57], or a uint64 overflow —
-                // still sinks the packet) so one bad feed cannot stop unrelated feeds in the same
-                // Lazer-signed packet — and the relayer cannot repackage a signed packet to drop the
-                // offender. A single publisher whose clock
+                // Skip a beyond-drift future timestamp instead of reverting the whole packet. Every
+                // other per-feed anomaly in this loop `continue`s precisely so one bad feed cannot
+                // stop unrelated feeds in the same Lazer-signed packet — and the relayer cannot
+                // repackage a signed packet to drop the offender. A single publisher whose clock
                 // runs beyond MAX_TIME_DRIFT stalls only itself, and its own staleness bound is
                 // what fails it closed downstream.
                 if (ts.toSeconds() > block.timestamp + MAX_TIME_DRIFT) {
@@ -214,7 +210,7 @@ contract LazerConsumer {
             }
 
             // header layout: magic(4) | timestampUs(8) | channel(1) | feedsLen(1);
-            // the header timestamp is unused — freshness comes from
+            // the header timestamp is intentionally unused — freshness comes from
             // each feed's own FeedUpdateTimestamp property
             feedsLen := and(shr(144, w0), 0xFF)
             pos := 14

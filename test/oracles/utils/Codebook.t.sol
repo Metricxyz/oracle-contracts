@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {Codebook256} from "../../../contracts/oracles/utils/Codebook256.sol";
 
-contract Codebook256Test is Test {
+contract CodebookTest is Test {
     function _expectResult(uint8 index, uint16 res) internal {
         bool ok;
         uint16 val;
@@ -20,8 +20,9 @@ contract Codebook256Test is Test {
 
     function testGetTable() public {
         uint16[] memory table = Codebook256.getTable();
-        // 256 entries, not 255: indices are 0..255 inclusive, and entry 255 is the table's
-        // saturated maximum.
+        // 256 entries, not 255: indices are 0..255 inclusive. A bound of MAX_INDEX would drop
+        // entry 255 — the table's saturated maximum — and pin the off-by-one
+        // instead of catching it.
         assertEq(table.length, uint256(type(uint8).max) + 1);
         assertEq(table[type(uint8).max], Codebook256.MAX_VALUE, "top index is the saturated maximum");
     }

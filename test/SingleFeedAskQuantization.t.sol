@@ -15,10 +15,10 @@ import {MockPoolFactory} from "./mocks/MockPoolFactory.sol";
 import {MockVerifierProxy} from "./mocks/MockVerifierProxy.sol";
 import {LazerTestPayload} from "./utils/LazerTestPayload.sol";
 
-/// @notice A single-feed ask must cover the upstream interval through both oracles. A $0.000001009
-/// price at 1% confidence stores mid = 100 (floored from 100.9) with a 1% spread; the upstream upper
-/// edge is 100.9·1.01 = 101.909e-8. A `max(mid·(1+u+m), mid+1)` ask (101.01e-8) falls below it, so
-/// the ask compounds the E8 quantum with the uncertainty: (mid+1)·(1+u+m) = 102.0201e-8.
+/// @notice Regression for the single-feed ask undercoverage present at commit 5354fc5. A $0.000001009
+/// price at 1% confidence stores mid = 100 (floored from 100.9) with a 1% spread; the old
+/// `max(mid·(1+u+m), mid+1)` ask (101.01e-8) fell below the upstream upper edge 100.9·1.01 = 101.909e-8.
+/// The ask must compound the E8 quantum with the uncertainty: (mid+1)·(1+u+m) = 102.0201e-8.
 /// Pyth uses a locally signed payload and the real verifier; only Chainlink verification is mocked.
 contract SingleFeedAskQuantizationTest is Test {
     uint256 private constant Q64 = 1 << 64;
@@ -111,12 +111,12 @@ contract SingleFeedAskQuantizationTest is Test {
         assertEq(referencePrice, uint256(100) * Q64 / 1e8, "reference stays at stored mid");
         assertLe(uint256(bid) * 1e11, uint256(99_891) * Q64, "bid covers upstream lower bound");
 
-        // The max(mid·(1+u+m), mid+1) form lands at 101.01 E8, below the upstream edge.
-        uint256 maxFormAsk = Math.max(
+        // The pre-fix max(mid·(1+u+m), mid+1) form lands at 101.01 E8, below the upstream edge.
+        uint256 oldAsk = Math.max(
             Math.mulDiv(mid, Q64 * (1e18 + spread * 1e12 + MARGIN), 1e26, Math.Rounding.Ceil),
             Math.mulDiv(mid + 1, Q64, 1e8, Math.Rounding.Ceil)
         );
-        assertEq(maxFormAsk, Math.mulDiv(10_101, Q64, 1e10, Math.Rounding.Ceil), "max-form ask is 101.01 E8");
-        assertLt(maxFormAsk * 1e11, uint256(101_909) * Q64, "max-form ask is below upstream 101.909 E8");
+        assertEq(oldAsk, Math.mulDiv(10_101, Q64, 1e10, Math.Rounding.Ceil), "pre-fix ask was 101.01 E8");
+        assertLt(oldAsk * 1e11, uint256(101_909) * Q64, "pre-fix ask fell below upstream 101.909 E8");
     }
 }

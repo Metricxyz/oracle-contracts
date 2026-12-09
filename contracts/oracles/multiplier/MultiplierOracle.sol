@@ -43,19 +43,18 @@ import {OracleBase} from "../providers/OracleBase.sol";
 ///
 ///         Trust model. The issuer is trusted outright; this contract adds no judgement of its own. The
 ///         share price and the multiplier never change at the same instant, so the issuer's pause flag is
-///         what makes the product safe: while it is set, the stock feed's reads return the stall (mid 0,
-///         spread STALL_SPREAD — pools halt swaps, withdrawals stay open), and quoting resumes by itself
-///         when the issuer clears it. An adapter read that fails or returns a zero multiplier stalls that
-///         stock feed too. A read that fails the access checks reverts instead (see `price`). The flag
+///         what makes the product safe: while it is set, every read of the stock feed stalls (mid 0, spread
+///         STALL_SPREAD — pools halt swaps, withdrawals stay open), and quoting resumes by itself when the
+///         issuer clears it. An adapter read that fails or returns a zero multiplier stalls too. The flag
 ///         only protects tokens whose issuer operates it: bind a stock feed to the adapter of the token's
 ///         own family. Issuer key compromise (unbacked mints, a forged multiplier) is out of this
 ///         contract's reach; bound it at the pool, e.g. with a flow limit.
 ///
 ///         Integration. A feed's id is the hash of (underlying feed, token, params); anyone can create one,
-///         a stock feed only on an allow-listed adapter. This contract serves the same attributed
-///         `price(feedId, pool)` and `priceGuard(feedId)` surface as the providers oracles, so
-///         AnchoredPriceProvider, PriceProvider, their factories and the pools read it as they read those.
-///         Pool access is gated exactly like the underlying (in-swap binding, blacklist,
+///         a stock feed only on an allow-listed adapter. Drop-in for the existing providers: this contract
+///         serves the same attributed `price(feedId, pool)` and `priceGuard(feedId)` surface as the
+///         providers oracles, so AnchoredPriceProvider, PriceProvider, their factories and the pools are
+///         unchanged. Pool access is gated exactly like the underlying (in-swap binding, blacklist,
 ///         registration on the underlying feed) and `register` is forwarded, so the underlying oracle's
 ///         registration fees and blacklist stay the single source of truth. Going live takes allow-listing
 ///         the adapters here and whitelisting this oracle as an integrator on the underlying oracle — its
@@ -67,19 +66,16 @@ contract MultiplierOracle is AccessControl, IPricedOracle {
 
     string public constant version = "1.1.0";
     /// @notice Oracle family discriminator (the same `kind` vocabulary as the providers oracles), so
-    ///         off-chain introspection and the anchored factory's allow-list curation can tell this lane apart.
+    ///         deploy tooling and the anchored factory's allow-list curation can tell this lane apart.
     string public constant kind = "multiplier";
     bytes32 public constant ADMIN_ROLE = keccak256("ADMIN_ROLE");
     uint8 public constant decimals = 8;
 
     uint256 internal constant WAD = 1e18;
-    /// @notice Gas forwarded to a params adapter. Both shipped adapters need a fraction of it: with
-    ///         cold state, about 15k on Base and 23k on Robinhood Chain, schedule reads included.
-    ///         B20: the issuer registry (which reads the token precompile) plus the token's
-    ///         `effectiveAt()`; Robinhood: `uiMultiplier()` and `oraclePaused()` through the token's
-    ///         proxy plus the same `effectiveAt()`. While a change is pending, both also read
-    ///         `newUIMultiplier()` (ScheduledMultiplier). The headroom covers an upgraded token
-    ///         implementation. Bounds what an adapter, or the token behind it, can burn on a read.
+    /// @notice Gas forwarded to a params adapter. Both shipped adapters need a fraction of it (B20: the
+    ///         issuer registry and the token precompile; Robinhood: two reads through the token's proxy);
+    ///         the headroom covers an upgraded token implementation. Bounds what an adapter, or the
+    ///         token behind it, can burn on a read.
     uint256 public constant ADAPTER_GAS_LIMIT = 200_000;
     /// @dev Stall sentinel of the oracle family; providers halt on it. 65_534 is the saturated spread
     ///      (upstream uncertainty lost), which providers reject as well.
@@ -97,8 +93,7 @@ contract MultiplierOracle is AccessControl, IPricedOracle {
     OracleBase public immutable UNDERLYING;
 
     mapping(bytes32 => Feed) public feeds;
-    /// @notice Feeds the admin has stopped: a read of a stopped feed returns the stall (mid 0,
-    ///         spread STALL_SPREAD) until the feed is re-enabled; access failures still revert. The finest
+    /// @notice Feeds the admin has stopped: every read stalls until the feed is re-enabled. The finest
     ///         kill switch here, below removeParamsAdapter (a whole token family), and the only one on
     ///         this contract that reaches a passthrough feed.
     mapping(bytes32 => bool) public feedDisabled;
@@ -132,7 +127,7 @@ contract MultiplierOracle is AccessControl, IPricedOracle {
         emit ParamsAdapterAdded(address(adapter));
     }
 
-    /// @notice Also stalls every existing stock feed bound to `adapter` until it is added back.
+    /// @notice Also stalls every existing feed bound to `adapter` until it is added back.
     function removeParamsAdapter(IOracleParams adapter) external onlyRole(ADMIN_ROLE) {
         require(_paramsAdapters.remove(address(adapter)), ParamsAdapterNotAllowed(address(adapter)));
         emit ParamsAdapterRemoved(address(adapter));
@@ -152,7 +147,7 @@ contract MultiplierOracle is AccessControl, IPricedOracle {
 
     // ── Per-feed kill switch (admin) ────────────────────────────────────
 
-    /// @notice Stops (or resumes) one feed: while disabled, its reads return the stall. Works on stock and
+    /// @notice Stops (or resumes) one feed: while disabled, every read of it stalls. Works on stock and
     ///         passthrough feeds alike, and leaves every other feed on the same adapter or underlying
     ///         untouched. `createFeed` still returns a disabled feed.
     function setFeedDisabled(bytes32 feedId, bool disabled) external onlyRole(ADMIN_ROLE) {
@@ -193,18 +188,8 @@ contract MultiplierOracle is AccessControl, IPricedOracle {
 
     // ── Reads ────────────────────────────────────────────────────────────
 
-    /// @notice Attributed on-chain read for pools, gated like the underlying `price(feedId, pool)`: the
-    ///         caller must not be blacklisted on UNDERLYING and, unless `tx.origin == address(0)` (as in
-    ///         an off-chain call made with a zero sender), `pool` must report `inSwap() == msg.sender`,
-    ///         must not be blacklisted and must be registered for the underlying feed. With a zero
-    ///         origin these pool checks are skipped and `pool` is only logged.
-    /// @dev    Reverts on an unknown feed (FeedNotFound), on the access checks above (Blacklisted,
-    ///         InvalidInSwap, NotRegistered), and when UNDERLYING's `integratorPrice` reverts (no data
-    ///         for the underlying feed, this oracle not whitelisted as an integrator, or blacklisted
-    ///         there). Every data condition stalls instead (mid 0, spread STALL_SPREAD; spread1 is
-    ///         passed through): a disabled feed, an underlying mid of 0, a saturated or stalled
-    ///         underlying spread, a price-guard breach, and on a stock feed an adapter off the
-    ///         allow-list, an adapter failure, the paused flag, a zero multiplier or a scaled mid of 0.
+    /// @notice Attributed on-chain read for pools, gated like the underlying `price(feedId, pool)`.
+    /// @dev Stalls (mid 0, spread STALL_SPREAD) instead of reverting, like the upstream lanes.
     function price(bytes32 feedId, address pool)
         external
         override

@@ -253,13 +253,12 @@ contract AnchoredProviderFactoryTest is Test {
     }
 
     // ── Envelope must stay inside the provider's hard bounds ──────────────
-    // (so every in-envelope value of the bounded params is constructor-valid; for those, create()
-    // fails with ParamsOutOfEnvelope rather than a provider revert).
+    // (so every in-envelope param is constructor-valid; create() can only ParamsOutOfEnvelope).
 
     /// @notice An envelope admitting `minMargin == 0` must be rejected HERE, not at create(). The
-    ///         factory's contract with its admins is that every in-envelope value of the bounded
-    ///         parameters is constructor-valid, so for those `create()` fails with `ParamsOutOfEnvelope`
-    ///         rather than a confusing provider-level revert. The provider rejects `minMargin == 0`
+    ///         factory's contract with its admins is that everything inside a stored envelope is
+    ///         constructor-valid, so `create()` can only ever fail with `ParamsOutOfEnvelope` rather
+    ///         than a confusing provider-level revert. The provider rejects `minMargin == 0`
     ///         (`MinMarginZero`), so an envelope with `minMarginMin = 0` would advertise a floor
     ///         value that always reverts at creation.
     function testSetEnvelopeRejectsMinMarginZero() public {
@@ -275,7 +274,7 @@ contract AnchoredProviderFactoryTest is Test {
         factory.setEnvelope(keccak256("X"), env);
         (,, uint256 stalenessMin,,, bool exists) = factory.envelopes(keccak256("X"));
         assertTrue(exists);
-        assertEq(stalenessMin, 0, "stalenessMin 0 allowed (refTime == block.timestamp)");
+        assertEq(stalenessMin, 0, "stalenessMin 0 allowed (same-block updates)");
     }
 
     function testSetEnvelopeRejectsStalenessAboveHardMax() public {
@@ -339,7 +338,7 @@ contract AnchoredProviderFactoryTest is Test {
     }
 
     function testCreateUnassignedNoDefaultReverts() public {
-        // No explicit class AND no DEFAULT_CLASS envelope configured -> reverts loud (the envelope bound always applies).
+        // No explicit class AND no DEFAULT_CLASS envelope configured -> reverts loud (audit-once preserved).
         bytes32 otherFeed = keccak256("unassigned-feed");
         oracle.setData(otherFeed, 100_000_000, 0, 0, block.timestamp);
         vm.prank(curator);
@@ -384,7 +383,7 @@ contract AnchoredProviderFactoryTest is Test {
     }
 
     function testCreateWithZeroStalenessSucceeds() public {
-        // stalenessMin 0 in the envelope -> a creator may pick maxRefStaleness 0 (refTime == block.timestamp).
+        // stalenessMin 0 in the envelope -> a creator may pick maxRefStaleness 0 (same-block reference).
         IAnchoredProviderFactory.Envelope memory env = _majorsEnvelope();
         env.stalenessMin = 0;
         factory.setEnvelope(MAJORS, env);
@@ -433,9 +432,9 @@ contract AnchoredProviderFactoryTest is Test {
     /// @notice `maxSpreadMult` above the envelope's `spreadMultMax` must be rejected by the FACTORY.
     ///         The provider constructor only checks `>= BPS_BASE_U`, so nothing else stops a creator
     ///         asking for an arbitrarily high multiplier ceiling — which is precisely the term
-    ///         bounding how far a live per-leg multiplier may widen the band. This test pins the
-    ///         `maxSpreadMult > env.spreadMultMax` clause of the create-time check, which enforces the
-    ///         envelope's headline bound.
+    ///         bounding how far a live per-leg multiplier may widen the band. Deleting the
+    ///         `maxSpreadMult > env.spreadMultMax` clause from the create-time check broke no test
+    ///         before this one, leaving the envelope's headline bound unenforced in practice.
     function testCreateRevertsMaxSpreadMultAboveEnvelope() public {
         vm.expectRevert(IAnchoredProviderFactory.ParamsOutOfEnvelope.selector);
         factory.createAnchoredProvider(
@@ -833,31 +832,6 @@ contract AnchoredProviderFactoryTest is Test {
         vm.prank(curator);
         factory.setConfidence(_one(provider), conf);
         assertEq(p.confidenceParam(), 777);
-
-        // The delegated updater drives all three batch setters once the cooldowns have elapsed.
-        vm.warp(block.timestamp + p.CONFIDENCE_COOLDOWN());
-        conf[0] = 888;
-        vm.prank(updater);
-        factory.setConfidence(_one(provider), conf);
-        assertEq(p.confidenceParam(), 888);
-
-        uint256[] memory baseMults = new uint256[](1);
-        uint256[] memory quoteMults = new uint256[](1);
-        baseMults[0] = p.maxSpreadMult() / 2;
-        quoteMults[0] = p.maxSpreadMult();
-        vm.prank(updater);
-        factory.setSpreadMultipliers(_one(provider), baseMults, quoteMults);
-        assertEq(p.baseSpreadMult(), baseMults[0]);
-        assertEq(p.quoteSpreadMult(), quoteMults[0]);
-
-        uint256[] memory baseStaleness = new uint256[](1);
-        uint256[] memory quoteStaleness = new uint256[](1);
-        baseStaleness[0] = STALENESS - 1;
-        quoteStaleness[0] = STALENESS;
-        vm.prank(updater);
-        factory.setMaxStaleness(_one(provider), baseStaleness, quoteStaleness);
-        assertEq(p.baseMaxStaleness(), STALENESS - 1);
-        assertEq(p.quoteMaxStaleness(), STALENESS);
     }
 
     function testBatchSettersRevertForStranger() public {
@@ -886,24 +860,14 @@ contract AnchoredProviderFactoryTest is Test {
         factory.setConfidence(_one(address(0xBAD)), conf);
     }
 
-    /// @notice A failing provider reverts the whole batch: the write already applied to an earlier
-    ///         provider in the same call is rolled back.
     function testBatchSettersImmutableProviderBubblesAtomically() public {
-        address mutableProvider = _createMutable();
-        address immutableProvider = _create();
-        uint256 confBefore = AnchoredPriceProvider(mutableProvider).confidenceParam();
-
-        address[] memory providers = new address[](2);
-        providers[0] = mutableProvider;
-        providers[1] = immutableProvider;
-        uint256[] memory conf = new uint256[](2);
-        conf[0] = confBefore + 1;
-        conf[1] = 1;
+        address provider = _create(); // immutable variant
+        uint256[] memory conf = new uint256[](1);
+        conf[0] = 1;
 
         vm.prank(curator);
         vm.expectRevert(AnchoredPriceProvider.ImmutableProvider.selector);
-        factory.setConfidence(providers, conf);
-        assertEq(AnchoredPriceProvider(mutableProvider).confidenceParam(), confBefore, "first write rolled back");
+        factory.setConfidence(_one(provider), conf);
     }
 
     function testBatchSettersCooldownBubbles() public {

@@ -27,5 +27,6 @@ megaeth   = "${RPC_MEGAETH}"
 monad     = "${RPC_MONAD}"
 hyperevm  = "${RPC_HYPEREVM}"
 robinhood = "${RPC_ROBINHOOD}"
+xlayer    = "${RPC_XLAYER}"
 
 # See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options

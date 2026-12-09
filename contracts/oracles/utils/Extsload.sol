@@ -5,6 +5,7 @@ import {IExtsload} from "../../interfaces/IExtsload.sol";
 
 /// @notice Enables public storage access for efficient state retrieval by external contracts.
 /// https://eips.ethereum.org/EIPS/eip-2330#rationale
+/// forked from Uniswap v4-core
 abstract contract Extsload is IExtsload {
     /// @inheritdoc IExtsload
     function extsload(bytes32 slot) external view returns (bytes32) {

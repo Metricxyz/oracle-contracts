@@ -18,7 +18,7 @@ import {IPool} from "../../contracts/interfaces/IPoolFactory.sol";
 contract ChainlinkOracleRealDataTest is Test {
     bytes32 constant V3_FEED = 0x00036fe43f87884450b4c7e093cd5ed99cac6640d8c2000e6afc02c8838d0265;
     bytes32 constant HFS_FEED = 0x100334677029ff1f94a1b91fe60349e7478275ef38cc988103612e83ae4656ed;
-    // The v4 (RWA) report below is self-constructed; the v3 and HFS reports are real testnet bytes.
+    // No real v4 (RWA) testnet report was available, so the v4 report below is self-constructed.
     // Schema version is the high 2 bytes of the feedId → 0x0004 = v4 (seconds resolution).
     bytes32 constant V4_FEED = 0x0004000000000000000000000000000000000000000000000000000000000001;
 

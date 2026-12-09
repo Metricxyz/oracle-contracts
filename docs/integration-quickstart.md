@@ -33,7 +33,7 @@ factory address, feed IDs and economic token pair. Confirm dependencies and live
 factory state on the selected chain. The provider-creation scripts take these
 addresses from env.
 
-For a tokenized stock with an on-chain multiplier (base and robinhood), follow the
+For a tokenized stock with an on-chain multiplier (base, robinhood and bsc), follow the
 [multiplier oracle quickstart](multiplier-oracle-quickstart.md) instead: it creates the
 feeds this guide assumes exist and registers pools through the multiplier oracle; provider
 creation is the same.

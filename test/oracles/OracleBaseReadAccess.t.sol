@@ -163,7 +163,7 @@ contract OracleBaseReadAccessTest is Test {
         assertTrue(oracle.registeredPool(FEED, pool));
     }
 
-    // ─── price(feedId, pool) ───────────────────────────────────────
+    // ─── price(feedId, factory) ───────────────────────────────────────
 
     function test_priceWithPool_success_emits() public {
         address pool = makeAddr("pool");
@@ -247,12 +247,12 @@ contract OracleBaseReadAccessTest is Test {
         oracle.getOracleData(FEED);
     }
 
-    /// @notice The `tx.origin == 0` escape hatch in `price()` — the eth_call simulation path. Off-chain
-    ///         simulation must be able to read a quote without a pool, a registration, or an in-swap
-    ///         marker, so the licensing gate is bypassed entirely for any `eth_call`-style read.
-    ///         Foundry's default sender is nonzero, so every other test in this suite exercises only
-    ///         the gated branch. Pin both halves so the behaviour cannot drift silently in either
-    ///         direction.
+    /// @notice The `tx.origin == 0` escape hatch in `price()` — the eth_call simulation path — had
+    ///         ZERO test coverage: Foundry's default sender is nonzero, so every other test in this
+    ///         suite exercises only the gated branch. It is deliberate (off-chain simulation must be
+    ///         able to read a quote without a pool, a registration, or an in-swap marker), but it
+    ///         means the licensing gate is bypassed entirely for any `eth_call`-style read. Pin both
+    ///         halves so the behaviour cannot drift silently in either direction.
     function test_txOriginZero_bypassesTheReadGate() public {
         address stranger = makeAddr("unregisteredStranger");
 
@@ -282,9 +282,10 @@ contract OracleBaseReadAccessTest is Test {
     /// @notice The whole read-access layer — attribution, the pool whitelist, the blacklist — is a
     ///         licensing requirement of the upstream data providers, and it is only worth anything
     ///         if there is NO raw storage-slot bypass. `providers/OracleBase`
-    ///         does not inherit `Extsload` (the open compressed base does) and keeps `oracleData`
-    ///         internal. The mixin would compile cleanly on top of it, so assert the absence
-    ///         directly — every `extsload` overload must be an unknown selector.
+    ///         deliberately does not inherit `Extsload` (unlike the intentionally-open compressed
+    ///         base) and keeps `oracleData` internal. Nothing enforced that: re-adding the mixin
+    ///         compiles cleanly and the entire suite stays green, so the absence was load-bearing but
+    ///         untested. Assert it directly — every `extsload` overload must be an unknown selector.
     function test_noExtsloadBypassOnGatedOracle() public {
         // slot 0 is as good as any: the point is that the FUNCTION must not exist at all.
         bytes32 slot = bytes32(uint256(0));
@@ -470,8 +471,8 @@ contract OracleBaseReadAccessTest is Test {
 
     // ─── additional coverage ───────────────────────────────────────────
 
-    /// Real pushed price flows through price(feedId,pool) and integratorPrice unchanged.
-    function test_priceWithPool_realData_parity() public {
+    /// Real pushed price flows through price(feedId,factory) and integratorPrice unchanged.
+    function test_priceWithFactory_realData_parity() public {
         address pool = makeAddr("pool");
         address pp = makeAddr("priceProvider");
         factory.setPool(pool, true);
@@ -494,7 +495,7 @@ contract OracleBaseReadAccessTest is Test {
     }
 
     /// Registration is per-(feedId,pool): registered for FEED must not read FEED_B.
-    function test_priceWithPool_crossFeed_notRegistered_reverts() public {
+    function test_priceWithFactory_crossFeed_notRegistered_reverts() public {
         address pool = makeAddr("pool");
         address pp = makeAddr("priceProvider");
         factory.setPool(pool, true);
@@ -529,7 +530,7 @@ contract OracleBaseReadAccessTest is Test {
     }
 
     /// Blacklisting the calling price provider (msg.sender), not the pool, also reverts.
-    function test_priceWithPool_blacklistedCaller_reverts() public {
+    function test_priceWithFactory_blacklistedCaller_reverts() public {
         address pool = makeAddr("pool");
         address pp = makeAddr("priceProvider");
         factory.setPool(pool, true);
@@ -549,7 +550,7 @@ contract OracleBaseReadAccessTest is Test {
         oracle.getOracleDataBulk(ids);
     }
 
-    /// Metadata/config getters are NOT blacklist-gated.
+    /// Metadata/config getters are intentionally NOT blacklist-gated.
     function test_blacklisted_metadataGetters_open() public {
         address reader = makeAddr("reader");
         oracle.setBlacklist(reader, true);

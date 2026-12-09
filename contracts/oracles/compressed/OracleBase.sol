@@ -19,13 +19,9 @@ contract OracleBase is AccessControl, Extsload, IOffchainOracle {
     mapping(bytes32 => address) public stateGuard;
 
     uint16 public constant BPS_BASE = 10_000;
-    /// @notice Reserved stall/off-hours sentinel: CompressedOracleV1 returns it in both spread0 and
-    ///         spread1 (with price 0 and timestamp 0) for a position holding the 0xff/0xff marker, and
-    ///         price providers halt on it.
-    ///         Providers also halt on stale, zero or guard-breaching data, and on spreads that codebook
-    ///         values (at most 10_000) never reach: APP on the saturated 65_534, the plain
-    ///         PriceProvider above 5%. Distinct from BPS_BASE so a genuine wide spread widens the band
-    ///         instead of being misread as stalled.
+    /// @notice Reserved stall/off-hours sentinel for spread0 — the ONLY value a price provider
+    ///         treats as "halt, feed inactive". Distinct from BPS_BASE so a genuine wide spread
+    ///         widens the band instead of being misread as stalled. Codebook spreads never reach it.
     uint16 public constant STALL_SPREAD = type(uint16).max;
 
     constructor(address _owner, uint256 maxTimeDrift) {
