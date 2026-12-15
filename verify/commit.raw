@@ -1,0 +1,26 @@
+tree 0a8e451c84afeece79b02743f8cdebceab121ba0
+parent d4fba3146e0c26b14d137fde595f734df4f1d3ab
+parent 081c3100db6ae7b4e9425d27d1334209c62744fe
+author semyon-metric <semyon@metric.xyz> 1794338842 +0300
+committer GitHub <noreply@github.com> 1794338842 +0300
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJq83AaCRC1aQ7uu5UhlAAAYboQAGAzspxEvUuizKuq4Zx7KW0T
+ Hj1su23mdOX2nER3AAGCjIlbJ4icBxMvsTJYPcSVGhUO25q1LRkCxXHtw5QdFKXL
+ lItG94LLwpl1xFKQp3utTzZbR5YlVsdH5Lg0CDw7oJ7M5cZAzk+dsSkj44UV8XoH
+ z3BkbBNPPBVMacIkMVd889K/mK3eTjUVh9wPu4G1onP4xz1H7inJStA4SUvbanc8
+ nsa/Pu+o12ADAtEKQIDvAvvdCbHnLYTW0k6g7aAtdpkqmGOaB1cNpffzmOC6OkfY
+ RXdgOb8UhN/ANN+Of1iIVFb72R4VFSSttGyEY3hOUbXzrDsf6h4oa0NJuVmfghL3
+ f3qJ5kFdfEu/tCx9Pfh2R9gnaVXe88gMvs17NvLpjTQQGcM6O/YALMDawrELvUJN
+ Yrv43EEZq1Y2IiuVnF4dSQ9A++gGF95DZHWoS9d/XS3rUkub/Y3IFTNiKA83kAnK
+ nm1wF6mFss/8rDe4A2PcJcU+vvpwAEtVoEh2XUz0YQm5GUVNj9uwVOLOXP5fCob2
+ 3yAA3B6EVrltfIVh7vvwMpHofglTil9aF7XJ/za7pOWdBgEtRC70RPq6EuCv5zuD
+ b1kU7nB48w17DekMGPlv4TFG/BN7o/kEsvJVg566+ngecrj3zjUd4nx8IUX/2fml
+ 51quCfrnbfoLsvIk9FMS
+ =LtCC
+ -----END PGP SIGNATURE-----
+ 
+
+Merge pull request #74 from Metricxyz/feat/multiplier-pass-through-adapters
+
+feat(multiplier): pass-through params adapters 2.0.0
