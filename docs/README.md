@@ -167,6 +167,8 @@ These contracts were developed and audited in a private repository. Each commit 
 | [`audit-056c204`](https://github.com/Metricxyz/oracle-contracts/tree/audit-056c204) | Sherlock collaborative audit, fixes. Sherlock bug bounty contest (Jul 2026), audited | `0fb82d4cc7ebdba126ca9bc866dd85da1c7908da` | [VERIFY.md](https://github.com/Metricxyz/oracle-contracts/blob/audit-056c204/VERIFY.md) |
 | [`audit-8b72555`](https://github.com/Metricxyz/oracle-contracts/tree/audit-8b72555) | Sherlock bug bounty contest, fixes. Zellic re-audit (Sep 2026), final | `f2fd9c61adb7d3931a47f5f48718ca1e387afa2b` | [VERIFY.md](https://github.com/Metricxyz/oracle-contracts/blob/audit-8b72555/VERIFY.md) |
 | [`audit-edbc5f0`](https://github.com/Metricxyz/oracle-contracts/tree/audit-edbc5f0) | Zellic re-audit (Sep 2026), starting point: the re-audit reviewed the changes from here to `8b72555` | `5ace29538dea65022bcf781a992498d476bf5114` | [VERIFY.md](https://github.com/Metricxyz/oracle-contracts/blob/audit-edbc5f0/VERIFY.md) |
+| [`audit-15bbdb6`](https://github.com/Metricxyz/oracle-contracts/tree/audit-15bbdb6) | Sherlock collaborative audit (Nov 2026), audited | `d64e8fa2c5e440371e19b3646ab68e31dd1f71fc` | [VERIFY.md](https://github.com/Metricxyz/oracle-contracts/blob/audit-15bbdb6/VERIFY.md) |
+| [`audit-c77460d`](https://github.com/Metricxyz/oracle-contracts/tree/audit-c77460d) | Sherlock collaborative audit (Nov 2026), fixes | `05a7d5cfd8c1648aeb2f38c0338c830b01ebbca7` | [VERIFY.md](https://github.com/Metricxyz/oracle-contracts/blob/audit-c77460d/VERIFY.md) |
 
 In `audit-056c204`, the RPC API key in `foundry.toml` was replaced with `${ALCHEMY_API_KEY}`.
 
@@ -188,13 +190,17 @@ git rev-parse audit-8b72555:contracts   # f2fd9c61adb7d3931a47f5f48718ca1e387afa
 
 Since `8b72555`:
 
-- **New contracts, not covered by the audits above:**
+- **New contracts, reviewed in the Sherlock collaborative audit of November 2026.** On `main` each
+  file named here is identical to the one in the audit's final commit, `c77460d`:
   - the multiplier oracle for tokenized stocks: `MultiplierOracle` and its params adapters
     `B20AssetParams`, `RobinhoodStockTokenParams` and `BStockParams`, with the `IOracleParams`,
     `IScaledUIAmount` and `IBStock` interfaces. It is deployed on base, robinhood and bsc; see
     [DEPLOYMENTS.md](DEPLOYMENTS.md#multiplier-lane-base-robinhood-and-bsc).
   - `PythCompressedOracle`, the Pyth Lazer oracle for `PackedEvm` payloads, with the `PackedEvmLib`
     library ([reference](pyth-compressed-oracle.md)).
+- **In `c77460d` but not on `main` yet:** the `XStocksParams` adapter for the multiplier oracle, and
+  the `LazerConsumer` change that makes `PythOracle` read the Pyth verification fee instead of paying
+  a fixed 1 wei. `main` holds the deployed sources.
 - **Quote changes:** `PriceProvider` now includes the confidence spread in its minimum ask, and `AnchoredPriceProvider` (direct, non-synthetic feeds) includes the half-spread and minimum margin in its minimum ask.
 - **Source reads:** `AnchoredPriceProvider` (`version()` `1.1.1`) reads its source with a plain call
   bounded to 2,000,000 gas, where the audited code used a static call bounded to 500,000 gas.
