@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+
+import {ChainlinkOracle} from "../../contracts/oracles/providers/ChainlinkOracle.sol";
+import {ReportV4} from "../../contracts/interfaces/IDataStreams.sol";
+import {MockDataStreamsVerifier} from "../mocks/MockDataStreamsVerifier.sol";
+import {MockPoolFactory} from "../mocks/MockPoolFactory.sol";
+import {IPool} from "../../contracts/interfaces/IPoolFactory.sol";
+
+/// @notice End-to-end decode of REAL Chainlink Data Streams reports (testnet) through ChainlinkOracle:
+///  - v3 (Crypto) feed 0x00036fe4… — fetched live from api.testnet-dataengine.chain.link
+///    (/api/v1/reports/latest), price 9006632444005376000 (18-dec).
+///  - HFS feed 0x1003…4656ed — real report (HFS feeds are WebSocket-only on the REST API), ms timestamps.
+///  - v11 (RWA Advanced) AAPL/USD Regular- and Overnight-hours feeds — MAINNET reports fetched from
+///    api.dataengine.chain.link (/api/v1/reports/latest) on 2026-10-08 at 15:42 UTC, inside the US
+///    regular session (marketStatus 2 on both).
+/// The full signed reports are fed verbatim; MockDataStreamsVerifier extracts the report blob exactly
+/// like the real VerifierProxy. Expected values were decoded off-chain from the same bytes.
+contract ChainlinkOracleRealDataTest is Test {
+    bytes32 constant V3_FEED = 0x00036fe43f87884450b4c7e093cd5ed99cac6640d8c2000e6afc02c8838d0265;
+    bytes32 constant HFS_FEED = 0x100334677029ff1f94a1b91fe60349e7478275ef38cc988103612e83ae4656ed;
+    // No real v4 (RWA) testnet report was available, so the v4 report below is self-constructed.
+    // Schema version is the high 2 bytes of the feedId → 0x0004 = v4 (seconds resolution).
+    bytes32 constant V4_FEED = 0x0004000000000000000000000000000000000000000000000000000000000001;
+    bytes32 constant V11_AAPL_REGULAR = 0x000bbd87a23775b4c11092ae9a1fc7b3393636ae1dbb9f1ef460f845c0f4cff1;
+    bytes32 constant V11_AAPL_OVERNIGHT = 0x000b313c8a4997a3bc871130415ffeb42cd37b79cf68c11478780650cc553c0b;
+
+    bytes constant V3_REPORT =
+        hex"00090d9e8d96765a0c49e03a6ae05c82e8f8de70cf179baa632f18313e54bd69000000000000000000000000000000000000000000000000000000000685016d000000000000000000000000000000000000000000000000000000030000000100000000000000000000000000000000000000000000000000000000000000e0000000000000000000000000000000000000000000000000000000000000022000000000000000000000000000000000000000000000000000000000000002800001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000012000036fe43f87884450b4c7e093cd5ed99cac6640d8c2000e6afc02c8838d0265000000000000000000000000000000000000000000000000000000006a1d4dfd000000000000000000000000000000000000000000000000000000006a1d4dfd000000000000000000000000000000000000000000000000000092b8f685c3b6000000000000000000000000000000000000000000000000007e3b7105ece720000000000000000000000000000000000000000000000000000000006a44dafd0000000000000000000000000000000000000000000000007cfdfc7d1772e0000000000000000000000000000000000000000000000000007cf99ab7177c57d80000000000000000000000000000000000000000000000007d02e7cbf3f67d000000000000000000000000000000000000000000000000000000000000000002cf348db62e5ed3fa3b81f775a43beef3e880a655aca48e245d5784f75819f38f594d8267de35198683aeba503655e32b407a29cd11f2d8f3882a5609ad4cd69800000000000000000000000000000000000000000000000000000000000000023a5e49a226655e0f6d3942933ea4c163c4977b55777e82cdf837936c8ac8e233333f642613d07b203c90d7ac17609d2f53c36a74c66ebee47c9d24ea514d5f77";
+
+    bytes constant HFS_REPORT =
+        hex"0009ebc1e33244262d2a8077b6e28bd6f2ccebfe891419a478c395ca74f3424b000000000000000000000000000000000000000000000000000000000d14ae86000000000000000000000000000000000000000000000000000000080000000100000000000000000000000000000000000000000000000000000000000000e00000000000000000000000000000000000000000000000000000000000000220000000000000000000000000000000000000000000000000000000000000028000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000120100334677029ff1f94a1b91fe60349e7478275ef38cc988103612e83ae4656ed0000000000000000000000000000000000000000000000000000019e826aa62c0000000000000000000000000000000000000000000000000000019e826aa654000000000000000000000000000000000000000000000000000092cc485d9023000000000000000000000000000000000000000000000000007e5c120f00ac890000000000000000000000000000000000000000000000000000019f1ce96e5400000000000000000000000000000000000000000000000f6dc54e3812f117c600000000000000000000000000000000000000000000000f6dbac00d00f9886400000000000000000000000000000000000000000000000f6dd8b39574eabd690000000000000000000000000000000000000000000000000000000000000002d8506f6422146a16f99fe517b4a7a870872abf704f5a98f745634bdc2ff77662ffd3ddf01ab3f21fac9fe6b941e76ed548c44aa0f6b2bb9e5a5acbb624f0cf4600000000000000000000000000000000000000000000000000000000000000023aa894e893a9b964938f3858ef27fb159d7c66ce4d00a51db2b6686fcfc4e24e45052ce5ae180bade6210971b7c257eb5f500eaf85d3f1d8b27d3ef181008cac";
+
+    bytes constant V11_AAPL_REGULAR_REPORT =
+        hex"00094baebfda9b87680d8e59aa20a3e565126640ee7caeab3cd965e5568b17ee0000000000000000000000000000000000000000000000000000000003e66bc4000000000000000000000000000000000000000000000000000000040000000100000000000000000000000000000000000000000000000000000000000000e000000000000000000000000000000000000000000000000000000000000002c000000000000000000000000000000000000000000000000000000000000003a0010101000100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001c0000bbd87a23775b4c11092ae9a1fc7b3393636ae1dbb9f1ef460f845c0f4cff1000000000000000000000000000000000000000000000000000000006ac7b9fc000000000000000000000000000000000000000000000000000000006ac7b9fd000000000000000000000000000000000000000000000000000076ed939760b5000000000000000000000000000000000000000000000000005b923e6706fa96000000000000000000000000000000000000000000000000000000006aef46fd00000000000000000000000000000000000000000000001253a9e9d4104f000000000000000000000000000000000000000000000000000018dc98447625c6800000000000000000000000000000000000000000000000125362dbef30cd0000000000000000000000000000000000000000000000000004563918244f40000000000000000000000000000000000000000000000000001253f0f7b8efd10000000000000000000000000000000000000000000000000004563918244f40000000000000000000000000000000000000000000000000001253d652831c00400000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000006c7ece7b3631dea8941db695da8e1d881fba5e06e271ad16a57c706a05e8f43398ba302933c5883503fbdab6c719815ccba1bd36a6126252d14d7d08d238463c8f1c66f55cfdf6bee1bb5800e320a0728663536de68d70a9429ec5127439f8da37dacac8ea8a2c40e1bff1f78d1a6aae5e204be058b63a2682ad80d73758ef0819edc377ea8efb074ebc7efcd0ffaff97eb10dc6b5a541415b6795d926320bf21461f2243ef2b6d7d8f95ad9d26ee3ebdda961e59551fafe9b3ae472aa5c49c0e00000000000000000000000000000000000000000000000000000000000000064d1f2efb98ebc38ac3236790b1c28ae48bd9711ca35b6394190f143eb1a82c92646d0143df431c7c6d4cc91503953594cf27f31237d497b20858dabbff2b398e19a8c43950069c0707edd5fa6adbc632c54dada48ece4270363b2eef1139e17f1fc4c7b211ccd7902e74fbcab5702d64019c17e5fc7d620e90d36f3b753b956b7bf075c6ea0057582f63b0b6e998e36f5ab9ce9b35e0f229f14072cc4c13d247158dc4537ad7886f70f8ab858503892309278bca8be9a8ff67710cdfdd6c1f20";
+
+    bytes constant V11_AAPL_OVERNIGHT_REPORT =
+        hex"00094baebfda9b87680d8e59aa20a3e565126640ee7caeab3cd965e5568b17ee0000000000000000000000000000000000000000000000000000000003e66bc6000000000000000000000000000000000000000000000000000000040000000100000000000000000000000000000000000000000000000000000000000000e000000000000000000000000000000000000000000000000000000000000002c000000000000000000000000000000000000000000000000000000000000003a0010000010001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001c0000b313c8a4997a3bc871130415ffeb42cd37b79cf68c11478780650cc553c0b000000000000000000000000000000000000000000000000000000006ac7b9fe000000000000000000000000000000000000000000000000000000006ac7b9fe000000000000000000000000000000000000000000000000000076eeb23e9641000000000000000000000000000000000000000000000000005b93a1a459703e000000000000000000000000000000000000000000000000000000006aef46fe00000000000000000000000000000000000000000000001249bdb91dd9e7800000000000000000000000000000000000000000000000000018dc7f026227000000000000000000000000000000000000000000000000001240a6b21642060000000000000000000000000000000000000000000000000059725991ece288000000000000000000000000000000000000000000000000001252d4c02571c90000000000000000000000000000000000000000000000000003afb087b87690000000000000000000000000000000000000000000000000001253bbad4d482f800000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000006329cb0f043357bfa4380f30929e731f9af76db770d8bd30de9dd47dcfd1db30afa9ae3acebdffabfb6798bf3303ebb5f7ff3730738f18395a0c87bffbab415bf5d106b539f314e4eb140d970ccb4f8d16d3a5e4c9fecd2ae402a7a64337e154053ca84d6163cc75d009dc26c726eb69423fefa32541cff448b9b77788083d347e5cdec1331922cf3f2de3482685e03a283ed68f3c83e710b48f5a822da9003f21c0446bbcabcdecf57b6aceeb31d52a3d5a39e9a19e5af6b07c64fe572fdf7d400000000000000000000000000000000000000000000000000000000000000066227e13460b39c9ea5e00bc1b07836d19d49663d6ae80438f362142286a523fc3f47bc0b7192b69c9e9ff304c25d4fc54c434df81c39617ad0c09bd0486e91c2448972a01f7bb598039f844015cce5285bec738710ad21bdb3e4f2b456ff32ee79a42e8cc5dc0beb9b7344fac0f95f0e6f8619a1b3583a9c01638360494260536217cb706b7673dc742c59324e50b2bfdb034997cff6f8d935a025b81cef66cd1f30fbdd0e2729507e8e5d6329df5cd2ae654bef6b0f2291f6baa9417f616f72";
+
+    uint8 private constant TAG_V050 = 0x50; // mirrors ChainlinkOracle.TAG_V050
+
+    ChainlinkOracle private oracle;
+    MockPoolFactory private factory;
+    address private pool;
+
+    function setUp() public {
+        ChainlinkOracle.VerifierRoute[] memory routes = new ChainlinkOracle.VerifierRoute[](1);
+        routes[0] = ChainlinkOracle.VerifierRoute(TAG_V050, address(new MockDataStreamsVerifier()), false);
+        oracle = new ChainlinkOracle(address(this), 1 hours, routes, makeAddr("feeToken"));
+        vm.deal(address(oracle), 1 ether); // verification-fee pool
+
+        factory = new MockPoolFactory();
+        oracle.addApprovedFactory(address(factory));
+        pool = makeAddr("pool");
+        factory.setPool(pool, true);
+        vm.deal(address(this), 1 ether);
+
+        // Registrationless: no feed setup needed — any DON-verified report is stored.
+        vm.warp(1780305500); // after both report observation timestamps
+    }
+
+    /// @dev Prefix a full report with the version tag byte, as the off-chain pusher does.
+    function _tag(bytes memory fullReport) internal pure returns (bytes memory) {
+        return abi.encodePacked(TAG_V050, fullReport);
+    }
+
+    /// @dev Wrap a report blob into a full DON-signed report shell (context + empty sigs), exactly the
+    ///      layout the VerifierProxy decodes. Lets a self-made report flow through the same pipeline.
+    function _wrap(bytes memory reportData) internal pure returns (bytes memory) {
+        bytes32[3] memory ctx;
+        bytes32[] memory empty;
+        return abi.encode(ctx, reportData, empty, empty, bytes32(0));
+    }
+
+    /// @dev Self-constructed v4 (RWA) report: price (18-dec) + market status, seconds timestamp.
+    function _v4Report(int192 price, uint32 marketStatus, uint32 obs) internal pure returns (bytes memory) {
+        return _tag(_wrap(abi.encode(ReportV4(V4_FEED, obs, obs, 0, 0, obs + 3600, price, marketStatus))));
+    }
+
+    function _read(bytes32 feed) internal returns (uint256 mid, uint256 spread, uint16 spread1, uint256 refTime) {
+        if (!oracle.registeredPool(feed, pool)) oracle.register{value: 1}(feed, pool, address(factory));
+        vm.mockCall(pool, abi.encodeWithSelector(IPool.inSwap.selector), abi.encode(address(this)));
+        return oracle.price(feed, pool);
+    }
+
+    /// Real v3 report: price 9006632444005376000 → 8-dec mid; spread from bid/ask; seconds timestamp.
+    function test_realV3_report() public {
+        oracle.updateReport(_tag(V3_REPORT));
+        (uint256 mid, uint256 spread, uint16 spread1, uint256 refTime) = _read(V3_FEED);
+        assertEq(mid, 900663244, "v3 mid (price / 1e10)");
+        assertEq(spread, 154, "v3 maximum benchmark deviation in 0.01-bps units (1.54 bps)");
+        assertEq(spread1, 0xFFFF, "spread1 marker");
+        assertEq(refTime, 1780305405, "v3 observationsTimestamp (seconds)");
+    }
+
+    /// Real HFS report: benchmarkPrice 284610975428932343750; MILLISECOND timestamps.
+    function test_realHFS_report() public {
+        oracle.updateReport(_tag(HFS_REPORT));
+        (uint256 mid, uint256 spread, uint16 spread1, uint256 refTime) = _read(HFS_FEED);
+        assertEq(mid, 28461097542, "hfs mid (benchmarkPrice / 1e10)");
+        assertEq(spread, 20, "hfs maximum benchmark deviation in 0.01-bps units (0.20 bps)");
+        assertEq(spread1, 0xFFFF, "spread1 marker");
+        assertEq(refTime, 1780304488, "hfs ms timestamp converted to seconds (not double-scaled)");
+    }
+
+    /// Self-made v4 report, open market: price 2000e18 → 8-dec mid, no bid/ask so spread = 0.
+    function test_mockV4_openMarket() public {
+        oracle.updateReport(
+            _v4Report(
+                2000e18,
+                2,
+                /* OPEN */
+                1780305400
+            )
+        );
+        (uint256 mid, uint256 spread, uint16 spread1, uint256 refTime) = _read(V4_FEED);
+        assertEq(mid, 200_000_000_000, "v4 mid (price / 1e10)");
+        assertEq(spread, 0, "open market -> no spread");
+        assertEq(spread1, 0xFFFF, "spread1 marker");
+        assertEq(refTime, 1780305400, "v4 observationsTimestamp (seconds)");
+    }
+
+    /// Self-made v4 report, closed market: spread forced to the stall sentinel for PriceProvider.
+    function test_mockV4_closedMarket() public {
+        oracle.updateReport(
+            _v4Report(
+                2000e18,
+                1,
+                /* CLOSED */
+                1780305401
+            )
+        );
+        (uint256 mid, uint256 spread,,) = _read(V4_FEED);
+        assertEq(mid, 200_000_000_000);
+        assertEq(spread, type(uint16).max, "closed market -> stall sentinel");
+    }
+
+    /// Real v11 report, AAPL regular-hours feed in the regular session: mid 338.07, bid/ask
+    /// 338.05/338.09, lastSeenTimestampNs 1791474171594000000 (observation 1791474173).
+    function test_realV11_regularHours_report() public {
+        vm.warp(1791474180);
+        oracle.updateReport(_tag(V11_AAPL_REGULAR_REPORT));
+        (uint256 mid, uint256 spread, uint16 spread1, uint256 refTime) = _read(V11_AAPL_REGULAR);
+        assertEq(mid, 33807000000, "v11 mid / 1e10");
+        assertEq(spread, 60, "max bid/ask deviation from mid in 0.01-bps units (0.60 bps)");
+        assertEq(spread1, 0xFFFF, "spread1 marker");
+        assertEq(refTime, 1791474171, "lastSeenTimestampNs (ns -> s), not observationsTimestamp");
+    }
+
+    /// Real v11 report, AAPL OVERNIGHT feed read during the regular session: marketStatus is 2 and the
+    /// observation is fresh, but the mid last updated at 08:00 UTC, when the overnight session ended
+    /// (lastSeen 1791446400, 7.7 h earlier). Stamping with lastSeen exposes that age to the provider's
+    /// staleness check; stamping with the observation would present the overnight close as live.
+    function test_realV11_overnightFeedInRegularSession_isStale() public {
+        vm.warp(1791474180);
+        oracle.updateReport(_tag(V11_AAPL_OVERNIGHT_REPORT));
+        (uint256 mid, uint256 spread,, uint256 refTime) = _read(V11_AAPL_OVERNIGHT);
+        assertEq(mid, 33735500000, "overnight close mid 337.355");
+        assertEq(spread, 1942, "bid/ask 336.70/338.01 around 337.355 (19.42 bps)");
+        assertEq(refTime, 1791446400, "refTime = lastSeen, 7.7 h before the observation");
+    }
+}

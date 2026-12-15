@@ -1,0 +1,26 @@
+tree c39bdb1f45c853eedbaaa093ad09ae85547e39fa
+parent 91ef0f727cc15ae5758aa033626218ce15a00249
+parent 2f5ff0c038878c08b25c1fc59ca7c06d96bd0b1b
+author semyon-metric <semyon@metric.xyz> 1795705569 +0300
+committer GitHub <noreply@github.com> 1795705569 +0300
+gpgsig -----BEGIN PGP SIGNATURE-----
+ 
+ wsFcBAABCAAQBQJrCErhCRC1aQ7uu5UhlAAAjZ4QAKqKlNIY0GqlVqgasAfAZK2L
+ Zy38yOIernN1vepJA/qQTAFDd2Ak/Jxv3187wh2WaVQgfhNUXgx3o5tGfoafjyij
+ mW6Wm0Gx1RuYPLG8yw9ZLHsVgqWgQXlcatplKfrXZp7Z7cnsqptc+5JmvYUDqnfn
+ X1VRu8nVLvJFUA1LSv7EyCQLpZAaaLmUG12Itnb/x/cHzuDoAXPQ//MlIcZrrniY
+ wOJX7bVYaOpytiaYygeBad1t7QZIxtVm+8XDBiJLnbWxSdC+NFnRpsVrbgVvcgQp
+ 711uMl5eosnURvS6GIRezXm3XVuEi2g0Wlo5rh76cx0VbGyoLpNh5M0v40uGvJkn
+ 96FJ6WdlD1jmY5kcbM4NGrnZBkyljzo2ff4tGU9cqr2gqryAGo9nai8J7vIkolP4
+ V3plO6pt9plNyY43zFjBjPFBuzK1MErD3bMpuOZBcX89o4XCFfANm9icc7jVkWem
+ 41Z2j3KrcfrIHiZCMj1bsNw3m3dL74qJ5zYrF8OA+kvQlVCt4Cljd0KDTno0nilu
+ ftKiIWJ1xbG1tD/7yRhYf6NHOsSvvcp2BMSNunqse1NPiWwlMs6tYQIDhf79PvjN
+ B7oMZYpBk7v+mtHddPPmsUZjKGpF4man6CKX0Et3QnDlJbtudz46j4DXZ6c+lsaE
+ n6YOuDpf7hPtHbv62eDh
+ =QlMg
+ -----END PGP SIGNATURE-----
+ 
+
+Merge pull request #79 from Metricxyz/fix/pyth-verification-fee
+
+fix(pyth): pay PythLazer's current verification fee (Sherlock #29)
